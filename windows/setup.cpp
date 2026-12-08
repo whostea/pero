@@ -19,7 +19,7 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
-static const wchar_t* kVersion = L"1.1.0";
+static const wchar_t* kVersion = L"1.1.1";
 static const wchar_t* kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Pero";
 static const wchar_t* kAppleDevicesUrl = L"ms-windows-store://pdp/?productid=9NP83LWLPZ9K";
 
