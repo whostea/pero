@@ -5,9 +5,10 @@ pressure, tilt, hover and eraser work in Photoshop, Krita, Clip Studio Paint, Bl
 that supports a Surface pen.
 
 * **Pressure, tilt, roll, eraser**, with a pressure curve editor, dead zone, min/max and smoothing
-* **Hover ghost**: while the Pencil hovers over the iPad, a quiet iPadOS-style disc with the Pencil's soft shadow (showing
-  tilt) follows it on the PC **without moving your mouse cursor**. There is also a rich style with glow and arrows, or
-  real pen hover if your app needs it
+* **Hover ghost**: while the Pencil hovers over the iPad, a glass disc follows it on the PC **without moving your mouse
+  cursor**. As the Pencil leans, the disc stretches into a rounded arrow pointing at the exact spot. It is smoothed
+  adaptively (steady at rest, no lag in motion) and drawn at your monitor's refresh rate, gliding between the iPad's
+  60 Hz hover samples. There is also a rich style with glow and arrows, or real pen hover if your app needs it
 * **Your screen on the iPad**: the mapped monitor or region is streamed live to the iPad (hardware H.264), so you draw
   where you look
 * **Wi‑Fi or USB**, found automatically. On Wi‑Fi pen data goes over UDP with 8× redundancy, so a lost packet never leaves the
@@ -23,6 +24,7 @@ that supports a Surface pen.
 
 | | |
 |---|---|
+| ![Hover ghost](docs/screenshots/ghost-natural.png) | ![Hover settings](docs/screenshots/02-hover.png) |
 | ![Pen](docs/screenshots/01-pen.png) | ![Touch](docs/screenshots/04-touch.png) |
 | ![Buttons](docs/screenshots/05-buttons.png) | ![Blender](docs/screenshots/06-blender.png) |
 
@@ -138,6 +140,7 @@ project.
 * **Not connecting over Wi‑Fi**: both devices must be on the same network, and the iPad must have *Local Network* access
   (*Settings → Pero*). Try the manual IP. Some networks isolate clients from each other.
 * **USB not found**: check that *Apple Devices* is installed and the iPad is trusted. *Connection* shows the service state.
+  Right after installing Apple Devices its USB process is not running yet; Pero starts it for you (or sign out and in).
 * **An app ignores pressure**: Pero is a Windows Ink pen, not WinTab. In Photoshop, Windows Ink is the default (remove
   `UseSystemStylus 0` from `PSUserConfig.txt` if you added it). In Krita, choose *Windows 8+ Pointer Input* under
   *Settings → Configure Krita → Tablet settings*.

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Pero Link",
     "author": "Pero contributors",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (3, 6, 0),
     "location": "3D View > Sidebar (N) > Pero",
     "description": "Live link to Pero (iPad + Apple Pencil tablet): brush circle follows the hovering Pencil, "
