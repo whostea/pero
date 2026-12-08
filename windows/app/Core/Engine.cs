@@ -19,6 +19,7 @@ namespace Pero.Core
         public bool Eraser;
         public bool UsbService;
         public int UsbDevices;
+        public int UsbCable;        // Apple devices Windows sees on USB, even without Apple's service
         public int BlenderClients;
         public string Ip = "";
         public string Peer = "";
@@ -203,6 +204,7 @@ namespace Pero.Core
                             case "eraser": st.Eraser = val == "1"; break;
                             case "usbsvc": st.UsbService = val == "1"; break;
                             case "usbdev": st.UsbDevices = int.Parse(val); break;
+                            case "usbcable": st.UsbCable = int.Parse(val); break;
                             case "blender": st.BlenderClients = int.Parse(val); break;
                             case "ip": st.Ip = val == "-" ? "" : val; break;
                         }

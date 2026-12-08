@@ -83,12 +83,19 @@ namespace Pero.Pages
                 SetPill(pill, "Not connected", "Warn");
                 help.Margin = new Thickness(0, 12, 0, 0);
                 help.Children.Add(Text("• Wi-Fi: iPad and PC on the same network — it connects by itself.", 12.5, "TextDim"));
-                help.Children.Add(Text(s.UsbService ? "• USB: plug the iPad in and tap Trust." : "• USB: install Apple Devices from the Microsoft Store (Connection page).", 12.5, "TextDim"));
+                help.Children.Add(Text(s.UsbService ? "• USB: plug the iPad in and tap Trust."
+                    : s.UsbCable > 0 ? "• USB: your iPad is on the cable, but USB needs the free Apple Devices app (Connection page). Using Wi‑Fi for now."
+                    : "• USB: install Apple Devices from the Microsoft Store (Connection page).", 12.5, "TextDim"));
             }
             else
             {
                 title.Text = s.Peer; sub.Text = $"Connected via {s.PathName}" + (s.Ip.Length > 0 && s.Path != 1 ? $" · {s.Ip}" : "") + (s.BlenderClients > 0 ? " · Blender Link active" : "");
                 SetPill(pill, s.PathName, s.Path == 1 || s.Path == 2 ? "Good" : "Warn");
+                if (s.Path != 1 && s.UsbCable > 0 && !s.UsbService)
+                {
+                    help.Margin = new Thickness(0, 12, 0, 0);
+                    help.Children.Add(Text("The iPad is also on the USB cable, but USB needs the free Apple Devices app from the Microsoft Store (Connection page). After installing it, replug the iPad and Pero switches to USB by itself.", 12.5, "Warn"));
+                }
             }
             rtt.Text = s.Connected ? s.Rtt.ToString("0.0") : "—";
         }
@@ -152,10 +159,10 @@ namespace Pero.Pages
 
         public HoverPage()
         {
-            preview.Ring = C(S.Str("ghostColor", "FFFFFF")); preview.Size = S.Num("ghostSize", 1); preview.Opacity_ = S.Num("ghostOpacity", 1);
+            SyncPreview();
             var modes = new StackPanel();
             modes.Children.Add(Segmented(new[] { "Ghost", "Real pen hover", "Off" }, () => S.Int("hoverMode", 0), i => S.SetInt("hoverMode", i)));
-            modes.Children.Add(Text("Ghost: a ring follows the Pencil above the screen; your mouse cursor stays exactly where it was. Touching the screen draws as usual.\n" +
+            modes.Children.Add(Text("Ghost: a marker follows the Pencil above the screen; your mouse cursor stays exactly where it was. Touching the screen draws as usual.\n" +
                                     "Real pen hover: Windows sees an in-range pen, so apps draw their own brush outline — but the cursor moves.\n" +
                                     "Off: nothing happens until the Pencil touches.", 12.5, "TextDim"));
             ((FrameworkElement)modes.Children[1]).Margin = new Thickness(0, 12, 0, 0);
@@ -163,10 +170,17 @@ namespace Pero.Pages
             var look = new Grid();
             look.ColumnDefinitions.Add(new ColumnDefinition()); look.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var rows = new StackPanel();
-            rows.Children.Add(Row("Size", null, Slider(0.4, 3, () => S.Num("ghostSize", 1), v => { S.SetNum("ghostSize", v); preview.Size = v; preview.InvalidateVisual(); })));
-            rows.Children.Add(Row("Opacity", null, Slider(0.15, 1, () => S.Num("ghostOpacity", 1), v => { S.SetNum("ghostOpacity", v); preview.Opacity_ = v; preview.InvalidateVisual(); })));
-            rows.Children.Add(Row("Ring color", null, Swatches("ghostColor", "FFFFFF", c => { preview.Ring = c; preview.InvalidateVisual(); })));
-            rows.Children.Add(Row("Eraser color", null, Swatches("eraserColor", "FF7366", null)));
+            rows.Children.Add(Row("Style", "Rich: glow, distance ring, tilt beam and arrows. Classic: a plain ring.",
+                Segmented(new[] { "Rich", "Classic" }, () => S.Int("ghostStyle", 1) == 1 ? 0 : 1, i => { S.SetInt("ghostStyle", i == 0 ? 1 : 0); SyncPreview(); })));
+            rows.Children.Add(Row("Show tilt", "A beam points where the Pencil leans — the longer, the flatter you hold it.",
+                Toggle(() => S.Bool("ghostTilt", true), b => { S.SetBool("ghostTilt", b); SyncPreview(); })));
+            rows.Children.Add(Row("Animate", "Arrows flow towards the tip and the colours slowly turn.",
+                Toggle(() => S.Bool("ghostAnim", true), b => { S.SetBool("ghostAnim", b); SyncPreview(); })));
+            rows.Children.Add(Row("Size", null, Slider(0.4, 3, () => S.Num("ghostSize", 1), v => { S.SetNum("ghostSize", v); SyncPreview(); })));
+            rows.Children.Add(Row("Opacity", null, Slider(0.15, 1, () => S.Num("ghostOpacity", 1), v => { S.SetNum("ghostOpacity", v); SyncPreview(); })));
+            rows.Children.Add(Row("Main color", null, Swatches("ghostColor", "FFFFFF", _ => SyncPreview())));
+            rows.Children.Add(Row("Second color", "The gradient runs from the main colour to this one.", Swatches("ghostColor2", "A07BFF", _ => SyncPreview())));
+            rows.Children.Add(Row("Eraser color", null, Swatches("eraserColor", "FF7366", _ => SyncPreview())));
             look.Children.Add(rows);
             preview.Margin = new Thickness(24, 8, 0, 0); preview.VerticalAlignment = VerticalAlignment.Top;
             Grid.SetColumn(preview, 1); look.Children.Add(preview);
@@ -180,6 +194,20 @@ namespace Pero.Pages
                     Row("Ghost ring on the iPad", null, Toggle(() => S.Bool("ipadGhost", true), b => S.SetBool("ipadGhost", b))),
                     Row("Stroke trail on the iPad", "A short fading line — instant feedback while the PC renders.", Toggle(() => S.Bool("ipadTrail", true), b => S.SetBool("ipadTrail", b)))));
         }
+
+        void SyncPreview()
+        {
+            var L = preview.Look;
+            L.Style = S.Int("ghostStyle", 1); L.ShowTilt = S.Bool("ghostTilt", true); L.Anim = S.Bool("ghostAnim", true);
+            L.ColA = Hex(S.Str("ghostColor", "FFFFFF"), 0xFFFFFF); L.ColB = Hex(S.Str("ghostColor2", "A07BFF"), 0xA07BFF);
+            L.EraserCol = Hex(S.Str("eraserColor", "FF7366"), 0xFF7366); L.Opacity = S.Num("ghostOpacity", 1);
+            preview.SizeSetting = S.Num("ghostSize", 1);
+        }
+
+        int frame;
+        public override void Tick() { if ((frame++ & 1) == 0) preview.Tick(E.Pen); } // ~30 fps is plenty for a preview
+
+        static uint Hex(string h, uint def) { try { return Convert.ToUInt32(h.TrimStart('#'), 16); } catch { return def; } }
 
         static Color C(string hex) { try { uint v = Convert.ToUInt32(hex.TrimStart('#'), 16); return Color.FromRgb((byte)(v >> 16), (byte)(v >> 8), (byte)v); } catch { return System.Windows.Media.Colors.White; } }
 
@@ -442,7 +470,8 @@ namespace Pero.Pages
         void Usb()
         {
             var s = E.Status;
-            usbState.Text = !s.UsbService ? "Apple Mobile Device Service is not running. Install the free “Apple Devices” app (or iTunes) to use USB."
+            usbState.Text = !s.UsbService && s.UsbCable > 0 ? "Your iPad is plugged in, but Windows can't talk to it yet: install the free “Apple Devices” app, then unplug and replug the iPad. Until then Pero uses Wi‑Fi."
+                : !s.UsbService ? "Apple Mobile Device Service is not running. Install the free “Apple Devices” app (or iTunes) to use USB."
                 : s.UsbDevices > 0 ? $"Ready · {s.UsbDevices} Apple device(s) on USB" + (s.Path == 1 ? " · in use" : " · open Pero on the iPad")
                 : "Ready · plug the iPad in with a cable and tap Trust.";
         }

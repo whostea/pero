@@ -272,21 +272,4 @@ namespace Pero.Controls
         }
     }
 
-    /// <summary>Ghost ring preview, same look as the on-screen overlay.</summary>
-    public sealed class GhostPreview : FrameworkElement
-    {
-        public Color Ring = Colors.White; public double Size = 1, Opacity_ = 1;
-        public GhostPreview() { Width = 120; Height = 120; }
-        protected override void OnRender(DrawingContext dc)
-        {
-            dc.DrawRoundedRectangle(new LinearGradientBrush(Color.FromRgb(0x30, 0x36, 0x44), Color.FromRgb(0x1A, 0x1E, 0x26), 45), null, new Rect(0, 0, ActualWidth, ActualHeight), 12, 12);
-            var c = new Point(ActualWidth / 2, ActualHeight / 2);
-            double r = 12 * Size;
-            dc.PushOpacity(Opacity_);
-            dc.DrawEllipse(null, Pal.P(Colors.Black, 4, 0x70), c, r, r);
-            dc.DrawEllipse(null, Pal.P(Ring, 1.6), c, r, r);
-            dc.DrawEllipse(Brushes.White, null, c, 1.3, 1.3);
-            dc.Pop();
-        }
-    }
 }

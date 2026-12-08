@@ -21,6 +21,7 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <timeapi.h>
+#include <setupapi.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdarg>
@@ -43,6 +44,7 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "setupapi.lib")
 
 // ================================================================ protocol (see PROTOCOL.md)
 enum : uint8_t {
@@ -111,7 +113,8 @@ struct Config {
     float c1x = 0.25f, c1y = 0.25f, c2x = 0.75f, c2y = 0.75f; // pressure curve: cubic bezier (0,0)-(c1)-(c2)-(1,1)
     float pMin = 0, pMax = 1, pThreshold = 0, pSmooth = 0, posSmooth = 0;
     bool tilt = true;
-    float ghostSize = 1, ghostOpacity = 1; uint32_t ghostColor = 0xFFFFFF, eraserColor = 0xFF7366;
+    float ghostSize = 1, ghostOpacity = 1; uint32_t ghostColor = 0xFFFFFF, ghostColor2 = 0xA07BFF, eraserColor = 0xFF7366;
+    int ghostStyle = 1; bool ghostTilt = true, ghostAnim = true;
     std::string host, lastHost;
     bool useUsb = true, useWifi = true;
     int fingerMode = 1;         // 0 off, 1 gestures, 2 Windows touchscreen, 3 trackpad
@@ -157,7 +160,8 @@ static void loadConfig() {
     c.pSmooth = clampf(f("pressureSmoothing", 0), 0, 0.95f); c.posSmooth = clampf(f("positionSmoothing", 0), 0, 0.95f);
     c.tilt = b("tilt", true);
     c.ghostSize = clampf(f("ghostSize", 1), 0.3f, 4); c.ghostOpacity = clampf(f("ghostOpacity", 1), 0.1f, 1);
-    c.ghostColor = hex("ghostColor", 0xFFFFFF); c.eraserColor = hex("eraserColor", 0xFF7366);
+    c.ghostColor = hex("ghostColor", 0xFFFFFF); c.ghostColor2 = hex("ghostColor2", 0xA07BFF); c.eraserColor = hex("eraserColor", 0xFF7366);
+    c.ghostStyle = std::clamp(i("ghostStyle", 1), 0, 1); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true);
     c.host = s("host", ""); c.lastHost = s("lastHost", "");
     c.useUsb = b("useUsb", true); c.useWifi = b("useWifi", true);
     c.fingerMode = i("fingerMode", 1); c.trackpadSpeed = clampf(f("trackpadSpeed", 1.6f), 0.1f, 10);
@@ -250,68 +254,279 @@ static POINT toInjectSpace(POINT p) { return { p.x - GetSystemMetrics(SM_XVIRTUA
 
 // ================================================================ ghost overlay (UI thread owns the window)
 static HWND g_ghostWnd = nullptr, g_trayWnd = nullptr, g_msgWnd = nullptr;
-struct GhostState { int x, y; float z; bool visible, eraser; };
+struct GhostState { int x, y; float z, alt, az; bool visible, eraser, tilt; };
 static std::mutex g_ghostMx;
 static GhostState g_ghost{};
 static std::atomic<bool> g_ghostPending{ false }, g_ghostStyleDirty{ true };
 static const UINT WM_GHOST = WM_APP + 1, WM_TRAY = WM_APP + 2, WM_STATUSCHG = WM_APP + 3, WM_RELOAD = WM_APP + 4;
 static bool g_dry = false, g_nogui = false, g_engine = false;
 
-static void postGhost(int x, int y, float z, bool visible, bool eraser) {
+static void postGhost(int x, int y, float z, bool visible, bool eraser, float alt = 1.5708f, float az = 0, bool tilt = false) {
     if (g_nogui || !g_ghostWnd) return;
-    { std::lock_guard<std::mutex> l(g_ghostMx); g_ghost = { x, y, z, visible, eraser }; }
+    { std::lock_guard<std::mutex> l(g_ghostMx); g_ghost = { x, y, z, alt, az, visible, eraser, tilt }; }
     if (!g_ghostPending.exchange(true)) PostMessageW(g_ghostWnd, WM_GHOST, 0, 0);
 }
 
-static void renderGhost(HWND w, int size, float radius, uint32_t rgb, float opacity, int x, int y) {
-    HDC screen = GetDC(nullptr), mem = CreateCompatibleDC(screen);
+// ---------------------------------------------------------------- ghost "shader"
+// The ghost is drawn per pixel on the CPU into a premultiplied BGRA bitmap and shown with
+// UpdateLayeredWindow (click-through, never touches the cursor). Layers, bottom to top:
+// soft dark shadow (readable on white), neon glow, range track, distance ring (shrinks as the
+// Pencil approaches, lit on the side the Pencil leans to), tilt beam = the Pencil's shadow
+// (length = how far it leans), chevrons flowing along the beam toward the tip, cap marker, centre dot.
+struct GhostLook {
+    int style = 1;             // 0 classic ring, 1 rich (glow + tilt)
+    float scale = 1;           // dpi/96 * ghostSize
+    float z = 1;               // hover distance 0 (touching) .. 1 (far)
+    bool tilt = false; float alt = 1.5708f, az = 0;
+    bool eraser = false, anim = true, showTilt = true;
+    uint32_t colA = 0xFFFFFF, colB = 0xA07BFF, eraserCol = 0xFF7366;
+    float opacity = 1, time = 0;
+};
+struct GRgb { float r, g, b; };
+static inline GRgb gRgb(uint32_t c) { return { ((c >> 16) & 255) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f }; }
+static inline GRgb gMix(GRgb a, GRgb b, float t) { return { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t }; }
+static inline float gSat(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static inline float gSmooth(float e0, float e1, float x) { float t = gSat((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); }
+static inline float gSeg(float px, float py, float ax, float ay, float bx, float by, float* tOut = nullptr) {
+    float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    float t = l2 > 0 ? gSat(((px - ax) * dx + (py - ay) * dy) / l2) : 0;
+    if (tOut) *tOut = t;
+    float ex = px - ax - dx * t, ey = py - ay - dy * t; return sqrtf(ex * ex + ey * ey);
+}
+struct GPx { float r = 0, g = 0, b = 0, a = 0; inline void over(GRgb c, float al) { if (al <= 0) return; if (al > 1) al = 1; float k = 1 - al; r = c.r * al + r * k; g = c.g * al + g * k; b = c.b * al + b * k; a = al + a * k; } };
+
+static int ghostCanvasSize(const GhostLook& L) {
+    float half = L.style == 0 ? 24 * L.scale : (20 + 3.5f + 50 + 6 + 18) * L.scale;
+    return ((int)ceilf(half) * 2) | 1;
+}
+
+static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, int j1) {
+    const float s = L.scale, c = size * 0.5f;
+    const float zc = gSat(L.z), near_ = 1 - zc;
+    GRgb A = gRgb(L.eraser ? L.eraserCol : L.colA), B = gRgb(L.eraser ? L.eraserCol : L.colB);
+    if (L.eraser) B = gMix(B, { 1, 1, 1 }, 0.35f);
+    const GRgb white{ 1, 1, 1 }, black{ 0, 0, 0 };
+
+    if (L.style == 0) { // classic: dark halo + tinted ring + centre dot
+        float R = (4.f + 14.f * zc) * s;
+        for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
+            float x = i + 0.5f - c, y = j + 0.5f - c, d = sqrtf(x * x + y * y);
+            GPx o;
+            o.over(black, std::max(0.f, 1.f - fabsf(d - R) / (2.2f * std::max(1.f, s * 0.7f))) * 0.55f);
+            o.over(A, gSat(1.f - fabsf(d - R) / (0.9f * std::max(1.f, s * 0.6f))));
+            o.over(white, gSat(1.f - d / (1.3f * std::max(1.f, s * 0.6f))) * 0.9f);
+            float op = L.opacity;
+            px[j * size + i] = ((uint32_t)(o.a * op * 255) << 24) | ((uint32_t)(o.r * op * 255) << 16) | ((uint32_t)(o.g * op * 255) << 8) | (uint32_t)(o.b * op * 255);
+        }
+        return;
+    }
+
+    // geometry
+    const float Rmax = 20 * s, R = (5 + 15 * zc) * s;          // distance ring
+    const float ringW = (1.1f + 0.5f * near_) * s;              // half-width of the ring stroke
+    const float dirx = cosf(L.az), diry = sinf(L.az);           // towards the Pencil's cap (its shadow)
+    float lean = L.tilt && L.showTilt ? gSat(cosf(L.alt) / cosf(0.30f)) : 0;
+    const bool beam = lean > 0.06f;
+    const float bStart = R + 3.5f * s, bLen = 50 * s * lean, bEnd = bStart + bLen;
+    const float w0 = 2.4f * s, w1 = 0.8f * s;                  // beam half-width near / far
+    const float sp = 11.f * s, chevH = 4.2f * s, chevW = 1.05f * s;
+    const float phase = L.anim ? fmodf(L.time * 26.f * s, sp) : 0;
+    const float glowK = (0.42f + 0.45f * near_) * (L.eraser ? 0.8f : 1.f);
+    const float sigG = 5.5f * s, sigS = 2.6f * s, reach = 3 * sigG;
+    const float spin = L.anim ? L.time * 1.1f : 0;
+    const float capX = dirx * (bEnd + 2.5f * s), capY = diry * (bEnd + 2.5f * s);
+    // reticle: four arrows just outside the ring pointing at the tip; they ride the ring in as the
+    // Pencil comes closer, and sit diagonally to the lean so the beam passes between them
+    const float retBase = beam ? L.az + 0.7854f : spin * 0.35f;
+    float retC[4], retS[4];
+    for (int k = 0; k < 4; k++) { retC[k] = cosf(retBase + k * 1.5708f); retS[k] = sinf(retBase + k * 1.5708f); }
+    const float aTip = R + ringW + 1.6f * s, aBase = aTip + 4.6f * s, aHalf = 2.7f * s;
+    const float ringZone = std::max(Rmax + 2 * s, aBase) + reach;
+    const float tickStep = 6.2831853f / 24;
+
+    for (int j = j0; j < j1; j++) {
+        uint32_t* row = px + j * size;
+        float y = j + 0.5f - c;
+        for (int i = 0; i < size; i++) {
+            float x = i + 0.5f - c;
+            float d = sqrtf(x * x + y * y);
+            // early out: only pixels near the ring or near the beam can be lit
+            float tb = 0, beamRaw = beam ? gSeg(x, y, dirx * bStart, diry * bStart, capX, capY, &tb) : 1e9f;
+            if (d > ringZone && beamRaw > reach + w0 + 3 * s) { row[i] = 0; continue; }
+            float th = atan2f(y, x);
+
+            // distances (pixels) to each shape's edge; negative = inside
+            float dRing = fabsf(d - R) - ringW;
+            float dDot = d - 1.7f * s;
+            float u = x * dirx + y * diry, v = -x * diry + y * dirx;
+            float dBeam = 1e9f;
+            if (beam) { float raw = gSeg(x, y, dirx * bStart, diry * bStart, dirx * bEnd, diry * bEnd, &tb); dBeam = raw - (w0 + (w1 - w0) * tb); }
+            float dCap = beam ? fabsf(sqrtf((x - capX) * (x - capX) + (y - capY) * (y - capY)) - 2.3f * s) - 0.75f * s : 1e9f;
+            float dArr = 1e9f;
+            for (int k = 0; k < 4; k++) {
+                float rr = x * retC[k] + y * retS[k], tt = fabsf(-x * retS[k] + y * retC[k]);
+                float hw = aHalf * gSat((rr - aTip) / (aBase - aTip));
+                float e = std::max(std::max(aTip - rr, rr - aBase), (tt - hw) * 0.86f);
+                dArr = std::min(dArr, e);
+            }
+            float dRingAll = std::min(dRing, dDot), dBeamAll = std::min(dBeam, dCap); // what glows
+            float dAll = std::min(std::min(dRingAll, dBeamAll), dArr);                  // what casts a shadow
+
+            float gt = 0.5f + 0.5f * sinf(th + spin);                  // slow rotating gradient
+            GRgb ringCol = gMix(A, B, gt), beamCol = gMix(A, B, tb);
+            float lit = beam ? 0.55f + 0.45f * (x * dirx + y * diry) / std::max(d, 1e-3f) : 1.f; // brighter towards the lean
+            GPx o;
+
+            // 1 soft shadow, so the ghost reads on white canvases too
+            float ds = std::max(0.f, dAll);
+            o.over(black, 0.4f * expf(-ds * ds / (sigS * sigS)));
+            // 2 neon glow: each shape glows in its own colour, summed and faded out before the canvas edge
+            float gR = expf(-std::max(0.f, dRingAll) / sigG) * lit, gB = beam ? expf(-std::max(0.f, dBeamAll) / sigG) * 0.9f : 0;
+            float gSum = gR + gB;
+            if (gSum > 1e-4f) {
+                GRgb gc = gMix(ringCol, beamCol, gB / gSum);
+                o.over(gc, glowK * std::min(1.f, gSum) * (1 - gSmooth(reach * 0.6f, reach, ds)));
+            }
+            // 3 range track: 24 ticks where the ring starts when the Pencil enters range
+            {
+                float a = roundf(th / tickStep) * tickStep, ca = cosf(a), sa = sinf(a);
+                float rr = x * ca + y * sa, tt = fabsf(-x * sa + y * ca);
+                float dt = std::max(fabsf(rr - Rmax) - 1.3f * s, tt - 0.45f * s);
+                o.over(gMix(ringCol, white, 0.4f), 0.32f * gSat(0.5f - dt) * (0.3f + 0.7f * zc));
+            }
+            // 4 distance ring (dashed when erasing)
+            float cov = gSat(0.5f - dRing);
+            if (L.eraser) cov *= gSmooth(-0.25f, 0.25f, sinf(th * 9.f + spin * 2.f));
+            o.over(gMix(ringCol, white, 0.25f * lit), cov * (0.55f + 0.45f * lit));
+            // 5 reticle arrows
+            o.over(gMix(ringCol, white, 0.55f), gSat(0.5f - dArr) * (0.65f + 0.35f * near_));
+            if (beam) {
+                // 6 tilt beam: tapered, fades towards the cap
+                o.over(beamCol, gSat(0.5f - dBeam) * (0.9f - 0.45f * tb));
+                // 7 chevrons flowing towards the tip
+                float uu = u - bStart;
+                if (uu > 0 && uu < bLen && bLen > sp * 1.2f && fabsf(v) < chevH + 2) {
+                    float w = fmodf(uu + phase, sp); if (w < 0) w += sp;
+                    float cu = w - sp * 0.5f;
+                    float dc = std::min(gSeg(cu, v, -chevH * 0.5f, 0, chevH * 0.5f, chevH),
+                                        gSeg(cu, v, -chevH * 0.5f, 0, chevH * 0.5f, -chevH)) - chevW;
+                    float fade = gSmooth(0, 5 * s, uu) * gSmooth(0, 8 * s, bLen - uu);
+                    o.over(black, gSat(0.5f - (dc - 0.9f * s)) * fade * 0.35f);   // dark outline
+                    o.over(gMix(beamCol, white, 0.75f), gSat(0.5f - dc) * fade);
+                }
+                // 8 cap marker: where the top of the Pencil is
+                o.over(gMix(B, white, 0.4f), gSat(0.5f - dCap) * 0.85f);
+            }
+            // 9 centre: dark rim + bright dot = exact hotspot
+            o.over(black, gSat(0.5f - (d - 2.7f * s)) * 0.55f);
+            o.over(white, gSat(0.5f - dDot));
+
+            float op = L.opacity;
+            row[i] = ((uint32_t)(gSat(o.a * op) * 255) << 24) | ((uint32_t)(gSat(o.r * op) * 255) << 16) |
+                     ((uint32_t)(gSat(o.g * op) * 255) << 8) | (uint32_t)(gSat(o.b * op) * 255);
+        }
+    }
+}
+
+// Big ghosts (large size setting on a high-DPI screen) are split into row bands across cores.
+static void ghostShade(uint32_t* px, int size, const GhostLook& L) {
+    int bands = size * size > 120000 ? (int)std::min<unsigned>(8, std::max(1u, std::thread::hardware_concurrency() / 2)) : 1;
+    if (L.style == 0 || bands <= 1) { ghostShadeRows(px, size, L, 0, size); return; }
+    std::vector<std::thread> t;
+    for (int b = 1; b < bands; b++) t.emplace_back(ghostShadeRows, px, size, std::cref(L), size * b / bands, size * (b + 1) / bands);
+    ghostShadeRows(px, size, L, 0, size / bands);
+    for (auto& th : t) th.join();
+}
+
+static struct GhostCanvas { HDC mem = nullptr; HBITMAP bmp = nullptr; HGDIOBJ old = nullptr; uint32_t* px = nullptr; int size = 0; } g_gc;
+static uint32_t* ghostCanvas(int size) {
+    if (g_gc.size == size && g_gc.px) return g_gc.px;
+    if (g_gc.mem) { SelectObject(g_gc.mem, g_gc.old); DeleteObject(g_gc.bmp); DeleteDC(g_gc.mem); }
+    HDC screen = GetDC(nullptr); g_gc.mem = CreateCompatibleDC(screen); ReleaseDC(nullptr, screen);
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = size; bi.bmiHeader.biHeight = -size;
     bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
-    uint32_t* px = nullptr; HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, (void**)&px, nullptr, 0);
-    HGDIOBJ old = SelectObject(mem, bmp);
-    float c = size * 0.5f;
-    float ir = ((rgb >> 16) & 255) / 255.f, ig = ((rgb >> 8) & 255) / 255.f, ib = (rgb & 255) / 255.f;
-    for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
-        float d = sqrtf((i + 0.5f - c) * (i + 0.5f - c) + (j + 0.5f - c) * (j + 0.5f - c));
-        // dark halo + tinted ring + tiny center dot, anti-aliased by distance; premultiplied alpha
-        float halo = std::max(0.f, 1.f - fabsf(d - radius) / 2.2f) * 0.55f;
-        float ring = std::max(0.f, 1.f - fabsf(d - radius) / 0.9f);
-        float dot = std::max(0.f, 1.f - d / 1.3f);
-        float a = std::min(1.f, halo + ring + dot * 0.9f) * opacity;
-        float r = std::min(1.f, ir * ring + dot) * opacity, g = std::min(1.f, ig * ring + dot) * opacity, b = std::min(1.f, ib * ring + dot) * opacity;
-        uint8_t A = (uint8_t)(a * 255), R = (uint8_t)(std::min(r, a) * 255), G = (uint8_t)(std::min(g, a) * 255), B = (uint8_t)(std::min(b, a) * 255);
-        px[j * size + i] = (A << 24) | (R << 16) | (G << 8) | B;
-    }
-    POINT src{ 0, 0 }, dst{ x - size / 2, y - size / 2 }; SIZE sz{ size, size };
-    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    UpdateLayeredWindow(w, screen, &dst, &sz, mem, &src, 0, &bf, ULW_ALPHA);
-    SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(nullptr, screen);
+    g_gc.bmp = CreateDIBSection(g_gc.mem, &bi, DIB_RGB_COLORS, (void**)&g_gc.px, nullptr, 0);
+    g_gc.old = SelectObject(g_gc.mem, g_gc.bmp); g_gc.size = size;
+    return g_gc.px;
+}
+
+static GhostLook ghostLookFor(const GhostState& s, const Config& c, float dpiScale) {
+    GhostLook L;
+    L.style = c.ghostStyle; L.scale = dpiScale * c.ghostSize; L.z = s.z;
+    L.tilt = s.tilt; L.alt = s.alt; L.az = s.az; L.eraser = s.eraser;
+    L.anim = c.ghostAnim; L.showTilt = c.ghostTilt;
+    L.colA = c.ghostColor; L.colB = c.ghostColor2; L.eraserCol = c.eraserColor; L.opacity = c.ghostOpacity;
+    L.time = (float)((double)(nowUs() % 3600000000ull) * 1e-6);
+    return L;
 }
 
 static LRESULT CALLBACK ghostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
-    static int lastSize = -1, lastBucket = -1; static bool lastEraser = false, shown = false;
-    if (m == WM_GHOST) {
-        g_ghostPending = false;
+    static bool shown = false, timer = false;
+    if (m == WM_GHOST || m == WM_TIMER) {
+        if (m == WM_GHOST) g_ghostPending = false;
         GhostState s; { std::lock_guard<std::mutex> l(g_ghostMx); s = g_ghost; }
-        if (!s.visible) { if (shown) { ShowWindow(w, SW_HIDE); shown = false; } return 0; }
+        if (!s.visible) {
+            if (shown) { ShowWindow(w, SW_HIDE); shown = false; }
+            if (timer) { KillTimer(w, 1); timer = false; }
+            return 0;
+        }
         Config c = cfg();
         UINT dpi = 96, dx, dy; HMONITOR hm = MonitorFromPoint({ s.x, s.y }, MONITOR_DEFAULTTONEAREST);
         if (SUCCEEDED(GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &dx, &dy))) dpi = dx;
-        float scale = dpi / 96.f * c.ghostSize;
-        int size = (int)(48 * scale) | 1;
-        int bucket = (int)(s.z * 16); // closer pen = smaller ring
-        if (size != lastSize || bucket != lastBucket || s.eraser != lastEraser || g_ghostStyleDirty.exchange(false)) {
-            float radius = (4.f + 14.f * std::min(1.f, s.z)) * scale;
-            renderGhost(w, size, radius, s.eraser ? c.eraserColor : c.ghostColor, c.ghostOpacity, s.x, s.y);
-            lastSize = size; lastBucket = bucket; lastEraser = s.eraser;
+        GhostLook L = ghostLookFor(s, c, dpi / 96.f);
+        int size = ghostCanvasSize(L);
+        POINT src{ 0, 0 }, dst{ s.x - size / 2, s.y - size / 2 }; SIZE sz{ size, size };
+        static uint64_t lastShade = 0; static int lastSize = 0; static bool stale = false;
+        uint64_t now = nowUs();
+        bool styleChanged = g_ghostStyleDirty.exchange(false);
+        bool animate = c.ghostAnim && c.ghostStyle == 1;
+        if (m == WM_TIMER && !animate && !stale) return 0;
+        if (m == WM_TIMER || styleChanged || size != lastSize || !shown || now - lastShade > 8000) {
+            ghostShade(ghostCanvas(size), size, L); lastShade = now; lastSize = size; stale = false;
+            HDC screen = GetDC(nullptr);
+            BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+            UpdateLayeredWindow(w, screen, &dst, &sz, g_gc.mem, &src, 0, &bf, ULW_ALPHA);
+            ReleaseDC(nullptr, screen);
         } else {
-            SetWindowPos(w, HWND_TOPMOST, s.x - size / 2, s.y - size / 2, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+            UpdateLayeredWindow(w, nullptr, &dst, nullptr, nullptr, nullptr, 0, nullptr, 0); // move only
+            stale = true; // the timer repaints the latest tilt/distance shortly
         }
         if (!shown) { ShowWindow(w, SW_SHOWNOACTIVATE); shown = true; }
+        // the timer keeps the chevrons moving while the Pencil is still (samples only arrive when it
+        // moves) and repaints frames that were throttled to a plain move
+        if (!timer) { SetTimer(w, 1, 16, nullptr); timer = true; }
         return 0;
     }
     if (m == WM_NCHITTEST) return HTTRANSPARENT;
     return DefWindowProcW(w, m, wp, lp);
+}
+
+// Writes raw premultiplied BGRA frames of the ghost for offline review: pero-host.exe --ghost-shot=DIR
+static int ghostShot(const std::wstring& dir) {
+    struct Case { const char* name; int style; float z, alt, az; bool tilt, eraser; float t; };
+    Case cases[] = {
+        { "far_vertical", 1, 0.95f, 1.55f, 0.f, true, false, 0.0f },
+        { "mid_lean_right", 1, 0.5f, 0.75f, 0.35f, true, false, 0.2f },
+        { "near_lean_down_left", 1, 0.08f, 0.55f, 2.4f, true, false, 0.4f },
+        { "flat_lean_up", 1, 0.3f, 0.32f, -1.9f, true, false, 0.6f },
+        { "eraser_mid", 1, 0.45f, 0.8f, 0.9f, true, true, 0.8f },
+        { "no_tilt_data", 1, 0.6f, 1.57f, 0.f, false, false, 1.0f },
+        { "classic", 0, 0.5f, 1.57f, 0.f, false, false, 0.f },
+    };
+    Config c = cfg();
+    for (auto& k : cases) {
+        GhostState s{ 0, 0, k.z, k.alt, k.az, true, k.eraser, k.tilt };
+        GhostLook L = ghostLookFor(s, c, 1.5f); L.style = k.style; L.time = k.t;
+        int size = ghostCanvasSize(L);
+        std::vector<uint32_t> buf((size_t)size * size);
+        uint64_t t0 = nowUs();
+        for (int r = 0; r < 20; r++) ghostShade(buf.data(), size, L);
+        logf("ghost-shot %s: %dx%d, %.2f ms/frame", k.name, size, size, (nowUs() - t0) / 20000.0);
+        std::wstring p = dir + L"\\" + std::wstring(k.name, k.name + strlen(k.name)) + L"_" + std::to_wstring(size) + L".raw";
+        FILE* f = nullptr; _wfopen_s(&f, p.c_str(), L"wb");
+        if (f) { fwrite(buf.data(), 4, buf.size(), f); fclose(f); }
+    }
+    return 0;
 }
 
 // ================================================================ local hub (settings app + Blender Link)
@@ -519,7 +734,7 @@ struct PenInjector {
                     else inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE, POINTER_CHANGE_NONE, &s, eraserSession, 0);
                     postGhost(pt.x, pt.y, s.z, false, eraser);
                 } else {
-                    postGhost(pt.x, pt.y, s.z, true, eraser);
+                    postGhost(pt.x, pt.y, s.z, true, eraser, s.alt, s.az, (s.flags & F_TILT) != 0);
                 }
             } else {
                 if (inRange) { last = pt; leave(); }
@@ -772,6 +987,24 @@ static bool muxRead(SOCKET s, std::string& plist, int timeoutMs) {
 }
 static std::atomic<bool> g_usbService{ false };
 static std::atomic<int> g_usbDeviceCount{ 0 };
+static std::atomic<int> g_usbCableCount{ 0 }; // Apple devices on USB as Windows sees them (works without Apple's service)
+
+// Counts iPads/iPhones plugged in by cable (USB VID 05AC, PID 12xx, composite parent only).
+// Lets the UI say "your iPad is on USB, install Apple Devices" instead of silently using Wi-Fi.
+static int countAppleUsbDevices() {
+    HDEVINFO h = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int n = 0; SP_DEVINFO_DATA d{ sizeof d };
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(h, i, &d); i++) {
+        wchar_t id[512]{}; DWORD type = 0;
+        if (!SetupDiGetDeviceRegistryPropertyW(h, &d, SPDRP_HARDWAREID, &type, (BYTE*)id, sizeof id - 4, nullptr)) continue;
+        std::wstring hw(id);
+        for (auto& ch : hw) ch = towupper(ch);
+        if (hw.find(L"VID_05AC&PID_12") != std::wstring::npos && hw.find(L"&MI_") == std::wstring::npos) n++;
+    }
+    SetupDiDestroyDeviceInfoList(h);
+    return n;
+}
 
 struct Usbmux {
     SOCKET listen = INVALID_SOCKET;
@@ -783,6 +1016,11 @@ struct Usbmux {
     void ensure() {
         if (listen != INVALID_SOCKET || nowUs() < nextListenTry) return;
         nextListenTry = nowUs() + 3000000;
+        int cables = countAppleUsbDevices();
+        if (g_usbCableCount.exchange(cables) != cables) {
+            g_statusDirty = true;
+            if (cables && !g_usbService) logf("usb: %d Apple device(s) on the cable, but Apple Mobile Device Service is missing: install 'Apple Devices' (Microsoft Store) to use USB", cables);
+        }
         SOCKET s = tcpConnect("127.0.0.1", 27015, 300);
         if (s == INVALID_SOCKET) {
             if (!warned) { logf("usbmux: Apple Mobile Device Service not reachable (install 'Apple Devices' from Microsoft Store for USB)"); warned = true; }
@@ -1024,8 +1262,8 @@ static void broadcastStatus(const Session& s) {
     std::string peer; { std::lock_guard<std::mutex> l(g_peerMx); peer = g_peerName; }
     char b[256];
     size_t blender; { std::lock_guard<std::mutex> l(g_hubMx); blender = g_blenderClients.size(); }
-    snprintf(b, sizeof b, "status connected=%d path=%d rtt=%.2f eraser=%d usbsvc=%d usbdev=%d blender=%zu ip=%s peer=", s.active() ? 1 : 0, g_path.load(),
-             g_rtt.load(), (g_eraserToggle || g_eraserHold) ? 1 : 0, g_usbService ? 1 : 0, g_usbDeviceCount.load(), blender, s.active() ? s.ip.c_str() : "-");
+    snprintf(b, sizeof b, "status connected=%d path=%d rtt=%.2f eraser=%d usbsvc=%d usbdev=%d usbcable=%d blender=%zu ip=%s peer=", s.active() ? 1 : 0, g_path.load(),
+             g_rtt.load(), (g_eraserToggle || g_eraserHold) ? 1 : 0, g_usbService ? 1 : 0, g_usbDeviceCount.load(), g_usbCableCount.load(), blender, s.active() ? s.ip.c_str() : "-");
     char st[96]; snprintf(st, sizeof st, " pen=%llu retry=%llu fail=%llu", g_pen.injected, g_pen.retried, g_pen.failures);
     std::string line(b); line.insert(line.find(" peer="), st);
     hubBroadcast(line + (s.active() ? peer : ""));
@@ -1294,6 +1532,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
     g_log = _wfsopen((g_cfgDir + L"\\pero-engine.log").c_str(), L"w", _SH_DENYWR);
 
     if (args.find(L"--selftest") != std::wstring::npos) return selfTest();
+    if (args.find(L"--ghost-shot=") != std::wstring::npos) { loadConfig(); return ghostShot(argValue(args, L"--ghost-shot=")); }
     HANDLE single = CreateMutexW(nullptr, TRUE, g_dry ? L"PeroHostDry" : L"PeroHostSingleton");
     if (GetLastError() == ERROR_ALREADY_EXISTS) { logf("already running"); return 0; }
 
