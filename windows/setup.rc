@@ -1,0 +1,5 @@
+#define PERO_DESC "Pero setup"
+1 ICON "pero.ico"
+101 RCDATA "out/pero-host.exe"
+102 RCDATA "out/app/Pero.exe"
+#include "version.rc.inc"

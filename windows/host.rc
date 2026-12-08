@@ -1,0 +1,3 @@
+#define PERO_DESC "Pero host - iPad pen tablet for Windows"
+1 ICON "pero.ico"
+#include "version.rc.inc"

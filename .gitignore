@@ -1,0 +1,19 @@
+# personal signing values (team, bundle id, device) — never commit
+ipad/local.env
+ipad/build/
+ipad/deploy.out
+ipad/Pero.xcodeproj/xcuserdata/
+ipad/Pero.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
+.DS_Store
+
+windows/out/
+windows/app/bin/
+windows/app/obj/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.log
+*.ini
+__pycache__/
