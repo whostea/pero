@@ -104,6 +104,7 @@ namespace Pero
         {
             if (tray == null) return;
             var s = Engine.Status;
+            if (s.EngineUp && !s.UsbService && s.UsbCable > 0 && Settings.Bool("useUsb", true) && AppleUsb.Installed) AppleUsb.Kick();
             var text = !s.EngineUp ? "Pero — engine starting" : s.Connected ? $"Pero — {s.Peer} · {s.PathName} · {s.Rtt:0.0} ms" : "Pero — waiting for iPad";
             tray.Text = text.Length > 63 ? text[..63] : text;
             int path = s.Connected ? s.Path : 0;

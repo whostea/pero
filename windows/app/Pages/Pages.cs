@@ -494,7 +494,8 @@ namespace Pero.Pages
         void Usb()
         {
             var s = E.Status;
-            usbState.Text = !s.UsbService && s.UsbCable > 0 ? "Your iPad is plugged in, but Windows can't talk to it yet: install the free “Apple Devices” app, then unplug and replug the iPad. Until then Pero uses Wi‑Fi."
+            usbState.Text = !s.UsbService && s.UsbCable > 0 && AppleUsb.Installed ? "Starting Apple's USB service… (if this stays, open the Apple Devices app once)"
+                : !s.UsbService && s.UsbCable > 0 ? "Your iPad is plugged in, but Windows can't talk to it yet: install the free “Apple Devices” app, then unplug and replug the iPad. Until then Pero uses Wi‑Fi."
                 : !s.UsbService ? "Apple Mobile Device Service is not running. Install the free “Apple Devices” app (or iTunes) to use USB."
                 : s.UsbDevices > 0 ? $"Ready · {s.UsbDevices} Apple device(s) on USB" + (s.Path == 1 ? " · in use" : " · open Pero on the iPad")
                 : "Ready · plug the iPad in with a cable and tap Trust.";

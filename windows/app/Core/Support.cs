@@ -75,6 +75,42 @@ namespace Pero.Core
     }
 
     /// <summary>Finds Blender installs and installs/enables the Pero Link add-on.</summary>
+    /// <summary>
+    /// Apple Devices (Microsoft Store) ships its USB daemon as a per-user startup task, not a service, so right
+    /// after installing it nothing listens on 127.0.0.1:27015 until the next sign-in. We start it ourselves.
+    /// </summary>
+    public static class AppleUsb
+    {
+        static long lastTry;
+        public static bool Installed => Package() != null;
+
+        static string? Package()
+        {
+            try
+            {
+                var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
+                return Directory.Exists(root) ? Directory.GetDirectories(root, "AppleInc.AppleDevices_*").Select(Path.GetFileName).FirstOrDefault() : null;
+            }
+            catch { return null; }
+        }
+
+        /// starts AppleMobileDeviceLauncher inside its package (at most once a minute)
+        public static void Kick()
+        {
+            if (Environment.TickCount64 - lastTry < 60000) return;
+            lastTry = Environment.TickCount64;
+            var pfn = Package(); if (pfn == null) return;
+            var script = $"$p = Get-AppxPackage -Name AppleInc.AppleDevices | Select-Object -First 1; " +
+                         $"if ($p) {{ Invoke-CommandInDesktopPackage -PackageFamilyName '{pfn}' -AppId App -Command (Join-Path $p.InstallLocation 'AppleMobileDeviceLauncher.exe') }}";
+            try
+            {
+                Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -NonInteractive -WindowStyle Hidden -Command \"{script}\"")
+                { CreateNoWindow = true, UseShellExecute = false })?.Dispose();
+            }
+            catch { }
+        }
+    }
+
     public static class BlenderLink
     {
         public sealed class Install
