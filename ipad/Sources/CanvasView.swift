@@ -47,6 +47,8 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     private let trailLayer = CAShapeLayer()
     private let ghostLayer = CAShapeLayer()
     private var trail: [CGPoint] = []
+    private var ghostX = OneEuro(), ghostY = OneEuro(), ghostZ = OneEuro()
+    private var ghostTime: TimeInterval = 0
 
     private let expressBar = UIStackView()
     private var expressButtons: [ExpressButton] = []
@@ -196,6 +198,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         lastPoint = t.preciseLocation(in: self)
         onSamples?([s])
         addTrail([lastPoint])
+        if settings.ghost, settings.ghostContact { showGhost(at: lastPoint, z: 0, smooth: false) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -205,6 +208,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         onSamples?(all.map { sample($0, contact: true) })
         lastPoint = t.preciseLocation(in: self)
         addTrail(all.map { $0.preciseLocation(in: self) })
+        if settings.ghost, settings.ghostContact { showGhost(at: lastPoint, z: 0, smooth: false) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { fingers(event); lift(touches) }
@@ -219,6 +223,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         // no hover hardware (or pencil pulled away fast): declare out of range shortly after lifting
         let w = DispatchWorkItem { [weak self] in
             guard let self, !self.penDown, !self.hovering else { return }
+            self.ghostLayer.isHidden = true
             self.sendOutOfRange()
         }
         outOfRange = w
@@ -261,7 +266,20 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func showGhost(at p: CGPoint, z: CGFloat) {
+    /// Hovering, the displayed ghost is smoothed (what is sent to the PC stays raw; the PC filters on its side).
+    private func showGhost(at raw: CGPoint, z rawZ: CGFloat, smooth: Bool = true) {
+        var p = raw, z = rawZ
+        let now = ProcessInfo.processInfo.systemUptime
+        var dt = now - ghostTime; ghostTime = now
+        if !smooth || settings.hoverSmoothing <= 0.001 || dt > 0.15 { ghostX.reset(); ghostY.reset(); ghostZ.reset() }
+        if smooth, settings.hoverSmoothing > 0.001 {
+            dt = min(max(dt, 1.0 / 1000), 0.15)
+            let cut = 9 * pow(0.04, Double(settings.hoverSmoothing))
+            // points, not pixels: the speed term is scaled up to match the PC's pixel-based filter
+            p.x = ghostX.step(Double(raw.x), dt: dt, minCutoff: cut, beta: 0.06)
+            p.y = ghostY.step(Double(raw.y), dt: dt, minCutoff: cut, beta: 0.06)
+            z = ghostZ.step(Double(rawZ), dt: dt, minCutoff: cut * 1.5, beta: 2)
+        }
         let r = 4 + 16 * min(1, max(0, z))
         CATransaction.begin(); CATransaction.setDisableActions(true)
         ghostLayer.path = UIBezierPath(ovalIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)).cgPath

@@ -113,9 +113,10 @@ struct Config {
     bool restoreCursor = false;
     float c1x = 0.25f, c1y = 0.25f, c2x = 0.75f, c2y = 0.75f; // pressure curve: cubic bezier (0,0)-(c1)-(c2)-(1,1)
     float pMin = 0, pMax = 1, pThreshold = 0, pSmooth = 0, posSmooth = 0;
+    float hoverSmooth = 0.5f;   // 0 off .. 1 very steady; hover only, never strokes
     bool tilt = true;
     float ghostSize = 1, ghostOpacity = 1; uint32_t ghostColor = 0xFFFFFF, ghostColor2 = 0xA07BFF, eraserColor = 0xFF7366;
-    int ghostStyle = 2; bool ghostTilt = true, ghostAnim = true;
+    int ghostStyle = 2; bool ghostTilt = true, ghostAnim = true, ghostContact = false;
     std::string host, lastHost;
     bool useUsb = true, useWifi = true;
     int fingerMode = 1;         // 0 off, 1 gestures, 2 Windows touchscreen, 3 trackpad
@@ -159,11 +160,12 @@ static void loadConfig() {
     c.c2x = clampf(f("curveX2", .75f), 0, 1); c.c2y = clampf(f("curveY2", .75f), 0, 1);
     c.pMin = clampf(f("pressureMin", 0), 0, 1); c.pMax = clampf(f("pressureMax", 1), 0, 1);
     c.pThreshold = clampf(f("pressureThreshold", 0), 0, 0.9f);
+    c.hoverSmooth = clampf(f("hoverSmoothing", 0.5f), 0, 1);
     c.pSmooth = clampf(f("pressureSmoothing", 0), 0, 0.95f); c.posSmooth = clampf(f("positionSmoothing", 0), 0, 0.95f);
     c.tilt = b("tilt", true);
     c.ghostSize = clampf(f("ghostSize", 1), 0.3f, 4); c.ghostOpacity = clampf(f("ghostOpacity", 1), 0.1f, 1);
     c.ghostColor = hex("ghostColor", 0xFFFFFF); c.ghostColor2 = hex("ghostColor2", 0xA07BFF); c.eraserColor = hex("eraserColor", 0xFF7366);
-    c.ghostStyle = std::clamp(i("ghostStyle", 2), 0, 2); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true);
+    c.ghostStyle = std::clamp(i("ghostStyle", 2), 0, 2); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true); c.ghostContact = b("ghostContact", false);
     c.host = s("host", ""); c.lastHost = s("lastHost", "");
     c.useUsb = b("useUsb", true); c.useWifi = b("useWifi", true);
     c.fingerMode = i("fingerMode", 1); c.trackpadSpeed = clampf(f("trackpadSpeed", 1.6f), 0.1f, 10);
@@ -258,14 +260,14 @@ static POINT toInjectSpace(POINT p) { return { p.x - GetSystemMetrics(SM_XVIRTUA
 
 // ================================================================ ghost overlay (UI thread owns the window)
 static HWND g_ghostWnd = nullptr, g_trayWnd = nullptr, g_msgWnd = nullptr;
-struct GhostState { int x, y; float z, alt, az; bool visible, eraser, tilt; };
+struct GhostState { float x, y; float z, alt, az; bool visible, eraser, tilt; };
 static std::mutex g_ghostMx;
 static GhostState g_ghost{};
 static std::atomic<bool> g_ghostPending{ false }, g_ghostStyleDirty{ true };
 static const UINT WM_GHOST = WM_APP + 1, WM_TRAY = WM_APP + 2, WM_STATUSCHG = WM_APP + 3, WM_RELOAD = WM_APP + 4;
 static bool g_dry = false, g_nogui = false, g_engine = false;
 
-static void postGhost(int x, int y, float z, bool visible, bool eraser, float alt = 1.5708f, float az = 0, bool tilt = false) {
+static void postGhost(float x, float y, float z, bool visible, bool eraser, float alt = 1.5708f, float az = 0, bool tilt = false) {
     if (g_nogui || !g_ghostWnd) return;
     { std::lock_guard<std::mutex> l(g_ghostMx); g_ghost = { x, y, z, alt, az, visible, eraser, tilt }; }
     if (!g_ghostPending.exchange(true)) PostMessageW(g_ghostWnd, WM_GHOST, 0, 0);
@@ -285,6 +287,7 @@ struct GhostLook {
     bool eraser = false, anim = true, showTilt = true;
     uint32_t colA = 0xFFFFFF, colB = 0xA07BFF, eraserCol = 0xFF7366;
     float opacity = 1, time = 0;
+    float ox = 0, oy = 0;      // subpixel offset of the hotspot, so slow motion glides instead of stepping
 };
 struct GRgb { float r, g, b; };
 static inline GRgb gRgb(uint32_t c) { return { ((c >> 16) & 255) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f }; }
@@ -315,7 +318,7 @@ static int ghostCanvasSize(const GhostLook& L) {
 }
 
 static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, int j1) {
-    const float s = L.scale, c = size * 0.5f;
+    const float s = L.scale, c = size * 0.5f, cx = c + L.ox, cy = c + L.oy;
     const float zc = gSat(L.z), near_ = 1 - zc;
     GRgb A = gRgb(L.eraser ? L.eraserCol : L.colA), B = gRgb(L.eraser ? L.eraserCol : L.colB);
     if (L.eraser) B = gMix(B, { 1, 1, 1 }, 0.35f);
@@ -324,7 +327,7 @@ static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, i
     if (L.style == 0) { // classic: dark halo + tinted ring + centre dot
         float R = (4.f + 14.f * zc) * s;
         for (int j = 0; j < size; j++) for (int i = 0; i < size; i++) {
-            float x = i + 0.5f - c, y = j + 0.5f - c, d = sqrtf(x * x + y * y);
+            float x = i + 0.5f - cx, y = j + 0.5f - cy, d = sqrtf(x * x + y * y);
             GPx o;
             o.over(black, std::max(0.f, 1.f - fabsf(d - R) / (2.2f * std::max(1.f, s * 0.7f))) * 0.55f);
             o.over(A, gSat(1.f - fabsf(d - R) / (0.9f * std::max(1.f, s * 0.6f))));
@@ -356,9 +359,9 @@ static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, i
         const float maxR = h + r2 + 4 * sigS;
         for (int j = j0; j < j1; j++) {
             uint32_t* row = px + j * size;
-            float y = j + 0.5f - c;
+            float y = j + 0.5f - cy;
             for (int i = 0; i < size; i++) {
-                float x = i + 0.5f - c, d0 = sqrtf(x * x + y * y);
+                float x = i + 0.5f - cx, d0 = sqrtf(x * x + y * y);
                 if (d0 > maxR) { row[i] = 0; continue; }
                 float u = x * dirx + y * diry, v = -x * diry + y * dirx;
                 float d = gUnevenCapsule(u, v, r1, r2, h);
@@ -426,9 +429,9 @@ static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, i
 
     for (int j = j0; j < j1; j++) {
         uint32_t* row = px + j * size;
-        float y = j + 0.5f - c;
+        float y = j + 0.5f - cy;
         for (int i = 0; i < size; i++) {
-            float x = i + 0.5f - c;
+            float x = i + 0.5f - cx;
             float d = sqrtf(x * x + y * y);
             // early out: only pixels near the ring or near the beam can be lit
             float tb = 0, beamRaw = beam ? gSeg(x, y, dirx * bStart, diry * bStart, capX, capY, &tb) : 1e9f;
@@ -551,11 +554,13 @@ static LRESULT CALLBACK ghostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         }
         Config c = cfg();
-        UINT dpi = 96, dx, dy; HMONITOR hm = MonitorFromPoint({ s.x, s.y }, MONITOR_DEFAULTTONEAREST);
+        int ix = (int)floorf(s.x), iy = (int)floorf(s.y);
+        UINT dpi = 96, dx, dy; HMONITOR hm = MonitorFromPoint({ ix, iy }, MONITOR_DEFAULTTONEAREST);
         if (SUCCEEDED(GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &dx, &dy))) dpi = dx;
         GhostLook L = ghostLookFor(s, c, dpi / 96.f);
+        L.ox = s.x - ix; L.oy = s.y - iy;
         int size = ghostCanvasSize(L);
-        POINT src{ 0, 0 }, dst{ s.x - size / 2, s.y - size / 2 }; SIZE sz{ size, size };
+        POINT src{ 0, 0 }, dst{ ix - size / 2, iy - size / 2 }; SIZE sz{ size, size };
         static uint64_t lastShade = 0; static int lastSize = 0; static bool stale = false;
         uint64_t now = nowUs();
         bool styleChanged = g_ghostStyleDirty.exchange(false);
@@ -711,6 +716,19 @@ static void runAction(const std::string& act, bool down) {
 }
 
 // ================================================================ pen injection
+// One Euro filter (Casiez, Roussel, Vogel 2012): a low-pass whose cutoff rises with speed. Holding the Pencil
+// still, hover noise is smoothed hard; moving fast, the filter opens up, so there is almost no lag.
+struct OneEuro {
+    float x = 0, dx = 0; bool init = false;
+    static float alpha(float cutoff, float dt) { float tau = 1.f / (6.2831853f * cutoff); return 1.f / (1.f + tau / dt); }
+    float step(float v, float dt, float minCutoff, float beta) {
+        if (!init) { x = v; dx = 0; init = true; return v; }
+        float d = (v - x) / dt; dx += alpha(1.f, dt) * (d - dx);
+        x += alpha(minCutoff + beta * fabsf(dx), dt) * (v - x);
+        return x;
+    }
+};
+
 struct PenInjector {
     HSYNTHETICPOINTERDEVICE dev = nullptr;
     bool inRange = false, contact = false, eraserSession = false;
@@ -718,6 +736,26 @@ struct PenInjector {
     float smP = 0, smX = 0, smY = 0; bool smInit = false;
     uint64_t injected = 0, failures = 0, retried = 0;
     uint64_t lastHub = 0;
+    OneEuro hovX, hovY, hovZ, hovTx, hovTy; uint32_t hovT = 0; bool hovOn = false;
+
+    // Smooths a hover sample in place: position in screen pixels, hover distance and tilt (as a vector,
+    // so the direction never wraps). Stroke samples are never touched.
+    void smoothHover(const Config& c, const PenSample& s, float& x, float& y, float& z, float& alt, float& az) {
+        if (c.hoverSmooth <= 0.001f) { hovOn = false; return; }
+        float dt = (float)(uint32_t)(s.t - hovT) * 1e-6f; hovT = s.t;
+        if (!hovOn || dt <= 0 || dt > 0.15f) { hovX = hovY = hovZ = hovTx = hovTy = OneEuro(); hovOn = true; dt = 1.f / 120; }
+        dt = std::max(dt, 1.f / 1000);
+        // 0..1 -> cutoff at rest from ~9 Hz (barely there) down to ~0.35 Hz (very steady)
+        float minCut = 9.f * powf(0.04f, c.hoverSmooth);
+        x = hovX.step(x, dt, minCut, 0.02f);              // beta per px/s: at 500 px/s the cutoff is +10 Hz
+        y = hovY.step(y, dt, minCut, 0.02f);
+        z = hovZ.step(z, dt, minCut * 1.5f, 2.f);
+        if (s.flags & F_TILT) {
+            float l = cosf(alt), tx = hovTx.step(l * cosf(az), dt, minCut * 0.8f, 6.f), ty = hovTy.step(l * sinf(az), dt, minCut * 0.8f, 6.f);
+            float h = std::min(1.f, sqrtf(tx * tx + ty * ty));
+            alt = acosf(h); if (h > 1e-4f) az = atan2f(ty, tx);
+        }
+    }
 
     bool init() {
         if (g_dry) return true;
@@ -793,6 +831,14 @@ struct PenInjector {
         POINT pt = mapPoint(smX, smY);
         float pressure = wantContact ? mapPressure(smP) : 0;
         bool eraser = (s.flags & F_ERASER) || g_eraserToggle || g_eraserHold;
+        // hover only: adaptive smoothing so the ghost (and real pen hover) doesn't tremble
+        float hx = (float)pt.x, hy = (float)pt.y, hz = s.z, halt = s.alt, haz = s.az;
+        if (wantRange && !wantContact) {
+            RECT r = target();
+            hx = r.left + clampf(smX, 0, 1) * (r.right - r.left - 1); hy = r.top + clampf(smY, 0, 1) * (r.bottom - r.top - 1);
+            smoothHover(c, s, hx, hy, hz, halt, haz);
+            if (!contact) pt = { (LONG)lroundf(hx), (LONG)lroundf(hy) }; // the lift itself stays at the raw spot
+        } else hovOn = false;
         if (wantRange) { g_lastPenX = pt.x; g_lastPenY = pt.y; g_penInRangeAt = (int)(GetTickCount() / 1000); }
 
         // eraser/tip switch only between proximity sessions, as on a real pen
@@ -802,10 +848,12 @@ struct PenInjector {
                 if (!inRange) enterRange(pt, &s, eraser);
                 inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON | POINTER_FLAG_DOWN, POINTER_CHANGE_FIRSTBUTTON_DOWN, &s, eraserSession, pressure);
                 contact = true;
-                postGhost(pt.x, pt.y, 0, false, eraser);
             } else {
                 inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_FIRSTBUTTON | POINTER_FLAG_UPDATE, POINTER_CHANGE_NONE, &s, eraserSession, pressure);
             }
+            // while drawing the ghost normally hides (the app shows its own brush); optionally it stays,
+            // pinned to the exact unsmoothed contact point
+            postGhost((float)pt.x, (float)pt.y, 0, c.ghostContact && c.hoverMode == 0, eraser, s.alt, s.az, (s.flags & F_TILT) != 0);
         } else {
             if (contact) {
                 inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_UP, POINTER_CHANGE_FIRSTBUTTON_UP, &s, eraserSession, 0);
@@ -816,13 +864,13 @@ struct PenInjector {
                 if (c.hoverMode == 1) {
                     if (!inRange) enterRange(pt, &s, eraser);
                     else inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE, POINTER_CHANGE_NONE, &s, eraserSession, 0);
-                    postGhost(pt.x, pt.y, s.z, false, eraser);
+                    postGhost((float)pt.x, (float)pt.y, s.z, false, eraser);
                 } else {
-                    postGhost(pt.x, pt.y, s.z, true, eraser, s.alt, s.az, (s.flags & F_TILT) != 0);
+                    postGhost(hx, hy, hz, true, eraser, halt, haz, (s.flags & F_TILT) != 0);
                 }
             } else {
                 if (inRange) { last = pt; leave(); }
-                postGhost(pt.x, pt.y, 0, false, eraser);
+                postGhost((float)pt.x, (float)pt.y, 0, false, eraser);
             }
         }
         last = pt;
@@ -1226,6 +1274,8 @@ static std::vector<uint8_t> settingsPayload() {
     kv("trail", c.ipadTrail ? "1" : "0"); kv("aspect", c.ipadAspect ? "1" : "0"); kv("ghost", c.ipadGhost ? "1" : "0");
     kv("expressSide", std::to_string(c.expressSide)); kv("expressKeys", c.expressOn ? "1" : "0");
     kv("stream", c.stream ? "1" : "0");
+    { char b[32]; snprintf(b, sizeof b, "%.3f", c.hoverSmooth); kv("hoverSmoothing", b); }
+    kv("ghostContact", c.ghostContact ? "1" : "0");
     kv("express.count", std::to_string(c.express.size()));
     for (size_t i = 0; i < c.express.size(); i++) kv("express." + std::to_string(i) + ".label", c.express[i].label);
     std::vector<uint8_t> b(t.begin(), t.end()); return b;
@@ -1625,6 +1675,21 @@ static int selfTest() {
     check(mapPressure(0.3f) > 0.5f, "soft curve boosts light pressure");
     { std::lock_guard<std::mutex> l(g_cfgMx); g_cfg = Config(); g_cfg.pMin = 0.2f; g_cfg.pMax = 0.8f; g_cfg.pThreshold = 0.1f; } buildCurve();
     check(fabsf(mapPressure(0.05f) - 0.2f) < 0.01f && fabsf(mapPressure(1) - 0.8f) < 0.01f, "min/max/threshold");
+    { // hover filter at the default strength: steady at rest, keeps up when moving
+        const float cut = 9.f * powf(0.04f, 0.5f);
+        OneEuro f; float mn = 1e9f, mx = -1e9f; uint32_t seed = 1;
+        for (int i = 0; i < 720; i++) {
+            seed = seed * 1664525u + 1013904223u;
+            float o = f.step(100 + ((int)((seed >> 8) % 2001) - 1000) / 1000.f * 3, 1.f / 240, cut, 0.02f); // +-3 px noise
+            if (i > 240) { mn = std::min(mn, o); mx = std::max(mx, o); }
+        }
+        logf("hover filter: +-3 px noise at rest -> %.2f px spread", mx - mn);
+        check(mx - mn < 1.5f, "hover filter calms a resting Pencil");
+        OneEuro g; float o = 0;
+        for (int i = 0; i < 240; i++) o = g.step(i * 10.f, 1.f / 240, cut, 0.02f);                           // 2400 px/s
+        logf("hover filter: lag at 2400 px/s = %.1f px (%.1f ms)", 2390 - o, (2390 - o) / 2.4f);
+        check(2390 - o < 36, "hover filter lags under 15 ms at speed");
+    }
     logf("selftest: %d failure(s)", fails);
     return fails;
 }

@@ -177,6 +177,10 @@ namespace Pero.Pages
                 Toggle(() => S.Bool("ghostTilt", true), b => { S.SetBool("ghostTilt", b); SyncPreview(); })));
             rows.Children.Add(Row("Animate", "Rich style only: arrows flow towards the tip and the colours slowly turn.",
                 Toggle(() => S.Bool("ghostAnim", true), b => { S.SetBool("ghostAnim", b); SyncPreview(); })));
+            rows.Children.Add(Row("Smoothing", "Steadies the hovering ghost. It adapts: firm while the Pencil is still, almost no lag when it moves. Strokes are never smoothed by this.",
+                Slider(0, 1, () => S.Num("hoverSmoothing", 0.5), v => S.SetNum("hoverSmoothing", v))));
+            rows.Children.Add(Row("Keep visible while drawing", "The ghost normally hides when the Pencil touches, because the app shows its own brush.",
+                Toggle(() => S.Bool("ghostContact", false), b => S.SetBool("ghostContact", b))));
             rows.Children.Add(Row("Size", null, Slider(0.4, 3, () => S.Num("ghostSize", 1), v => { S.SetNum("ghostSize", v); SyncPreview(); })));
             rows.Children.Add(Row("Opacity", null, Slider(0.15, 1, () => S.Num("ghostOpacity", 1), v => { S.SetNum("ghostOpacity", v); SyncPreview(); })));
             rows.Children.Add(Row("Color", "Natural tints the disc lightly with it.", Swatches("ghostColor", "FFFFFF", _ => SyncPreview())));

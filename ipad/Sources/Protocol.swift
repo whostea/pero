@@ -78,6 +78,8 @@ struct FingerContact { var id: UInt8; var phase: UInt8; var x: Float; var y: Flo
 struct RemoteSettings: Equatable {
     var fingerMode = 1          // 0 off, 1 gestures, 2 touchscreen, 3 trackpad
     var trail = true, aspect = true, ghost = true
+    var hoverSmoothing: Float = 0.5   // 0 off .. 1 very steady (ghost only)
+    var ghostContact = false          // keep the ghost visible while the Pencil touches
     var expressSide = 0         // 0 left, 1 right
     var expressOn = true
     var expressLabels: [String] = []
@@ -92,9 +94,24 @@ struct RemoteSettings: Equatable {
         func b(_ k: String, _ d: Bool) -> Bool { kv[k].map { $0 != "0" } ?? d }
         fingerMode = Int(kv["fingerMode"] ?? "") ?? 1
         trail = b("trail", true); aspect = b("aspect", true); ghost = b("ghost", true)
+        hoverSmoothing = min(1, max(0, Float(kv["hoverSmoothing"] ?? "") ?? 0.5)); ghostContact = b("ghostContact", false)
         expressSide = Int(kv["expressSide"] ?? "") ?? 0
         expressOn = b("expressKeys", true)
         let n = min(32, Int(kv["express.count"] ?? "") ?? 0)
         expressLabels = (0..<n).map { kv["express.\($0).label"] ?? "Key" }
+    }
+}
+
+/// One Euro filter (Casiez, Roussel, Vogel 2012): a low-pass whose cutoff rises with speed, so a resting Pencil is
+/// steady and a moving one has almost no lag. Same maths as the Windows engine's hover filter.
+struct OneEuro {
+    private var x: Double = 0, dx: Double = 0, primed = false
+    private static func alpha(_ cutoff: Double, _ dt: Double) -> Double { 1 / (1 + (1 / (2 * .pi * cutoff)) / dt) }
+    mutating func reset() { primed = false }
+    mutating func step(_ v: Double, dt: Double, minCutoff: Double, beta: Double) -> Double {
+        guard primed else { x = v; dx = 0; primed = true; return v }
+        dx += Self.alpha(1, dt) * ((v - x) / dt - dx)
+        x += Self.alpha(minCutoff + beta * abs(dx), dt) * (v - x)
+        return x
     }
 }
