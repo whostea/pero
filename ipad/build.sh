@@ -9,7 +9,7 @@ OUT=build/Pero.app
 rm -rf build; mkdir -p "$OUT"
 SDKVER=$(xcrun --sdk iphoneos --show-sdk-version)
 xcrun -sdk iphoneos swiftc -O -wmo -parse-as-library -module-name Pero -target arm64-apple-ios17.0 \
-  Sources/*.swift -o "$OUT/Pero" -framework UIKit -framework Network
+  Sources/*.swift -o "$OUT/Pero" -framework UIKit -framework Network -framework AVFoundation -framework CoreMedia
 xcrun actool Assets.xcassets --compile "$OUT" --platform iphoneos --minimum-deployment-target 17.0 \
   --app-icon AppIcon --target-device ipad --output-partial-info-plist build/partial.plist >/dev/null
 sed -e "s/\$(EXECUTABLE_NAME)/Pero/" -e "s/\$(PRODUCT_BUNDLE_IDENTIFIER)/$BUNDLE_ID/" \

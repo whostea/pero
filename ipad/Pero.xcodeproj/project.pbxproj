@@ -11,12 +11,14 @@
 		31254398E6D32FD901D4D1C9 /* InfoPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA42E274FC9933E83E9B764 /* InfoPanel.swift */; };
 		34B14D122A9E4332F3A94EF7 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = F880F800CE10BC8ACCAE8563 /* Protocol.swift */; };
 		80A6ABF3D6F086AA8E0E93BB /* Server.swift in Sources */ = {isa = PBXBuildFile; fileRef = C54B3E9B6BC1B7DF97C633CA /* Server.swift */; };
+		B8BF7389452C4676FA07EB9F /* Video.swift in Sources */ = {isa = PBXBuildFile; fileRef = 232F0D8D32A7BD7BF1C81E8B /* Video.swift */; };
 		C36E218589AFB9CF6F0B58F8 /* CanvasViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EC200BA548C56E83954CA8C /* CanvasViewController.swift */; };
 		E3C2A5263D78010A8FAB33E7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A9394AFFCDF5DC12978F6A00 /* Assets.xcassets */; };
 		FA3E5EFB59492D1FAAFE462D /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0411A18A35718DEAD83AD30 /* App.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		232F0D8D32A7BD7BF1C81E8B /* Video.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Video.swift; sourceTree = "<group>"; };
 		248B00C68AAC7B1570C8264C /* Pero.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Pero.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9CA42E274FC9933E83E9B764 /* InfoPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InfoPanel.swift; sourceTree = "<group>"; };
 		9EC200BA548C56E83954CA8C /* CanvasViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewController.swift; sourceTree = "<group>"; };
@@ -37,6 +39,7 @@
 				9CA42E274FC9933E83E9B764 /* InfoPanel.swift */,
 				F880F800CE10BC8ACCAE8563 /* Protocol.swift */,
 				C54B3E9B6BC1B7DF97C633CA /* Server.swift */,
+				232F0D8D32A7BD7BF1C81E8B /* Video.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -135,6 +138,7 @@
 				31254398E6D32FD901D4D1C9 /* InfoPanel.swift in Sources */,
 				34B14D122A9E4332F3A94EF7 /* Protocol.swift in Sources */,
 				80A6ABF3D6F086AA8E0E93BB /* Server.swift in Sources */,
+				B8BF7389452C4676FA07EB9F /* Video.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

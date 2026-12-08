@@ -35,6 +35,7 @@
 #include <map>
 #include <set>
 #include <algorithm>
+#include "stream.h"
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -114,7 +115,7 @@ struct Config {
     float pMin = 0, pMax = 1, pThreshold = 0, pSmooth = 0, posSmooth = 0;
     bool tilt = true;
     float ghostSize = 1, ghostOpacity = 1; uint32_t ghostColor = 0xFFFFFF, ghostColor2 = 0xA07BFF, eraserColor = 0xFF7366;
-    int ghostStyle = 1; bool ghostTilt = true, ghostAnim = true;
+    int ghostStyle = 2; bool ghostTilt = true, ghostAnim = true;
     std::string host, lastHost;
     bool useUsb = true, useWifi = true;
     int fingerMode = 1;         // 0 off, 1 gestures, 2 Windows touchscreen, 3 trackpad
@@ -124,6 +125,7 @@ struct Config {
     std::map<std::string, std::string> actions; // trigger -> action
     std::vector<ExpressKey> express; int expressSide = 0; bool expressOn = true;
     bool ipadTrail = true, ipadAspect = true, ipadGhost = true;
+    bool stream = false, streamUsbOnly = false; int streamFps = 60, streamKbps = 30000; // screen on the iPad
     bool blenderLink = true;
 };
 static Config g_cfg;
@@ -161,7 +163,7 @@ static void loadConfig() {
     c.tilt = b("tilt", true);
     c.ghostSize = clampf(f("ghostSize", 1), 0.3f, 4); c.ghostOpacity = clampf(f("ghostOpacity", 1), 0.1f, 1);
     c.ghostColor = hex("ghostColor", 0xFFFFFF); c.ghostColor2 = hex("ghostColor2", 0xA07BFF); c.eraserColor = hex("eraserColor", 0xFF7366);
-    c.ghostStyle = std::clamp(i("ghostStyle", 1), 0, 1); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true);
+    c.ghostStyle = std::clamp(i("ghostStyle", 2), 0, 2); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true);
     c.host = s("host", ""); c.lastHost = s("lastHost", "");
     c.useUsb = b("useUsb", true); c.useWifi = b("useWifi", true);
     c.fingerMode = i("fingerMode", 1); c.trackpadSpeed = clampf(f("trackpadSpeed", 1.6f), 0.1f, 10);
@@ -186,6 +188,8 @@ static void loadConfig() {
     }
     c.expressSide = i("expressSide", 0); c.expressOn = b("expressKeys", true);
     c.ipadTrail = b("ipadTrail", true); c.ipadAspect = b("ipadAspect", true); c.ipadGhost = b("ipadGhost", true);
+    c.stream = b("stream", false); c.streamUsbOnly = b("streamUsbOnly", false);
+    c.streamFps = std::clamp(i("streamFps", 60), 10, 120); c.streamKbps = std::clamp(i("streamKbps", 30000), 2000, 150000);
     c.blenderLink = b("blenderLink", true);
     std::lock_guard<std::mutex> l(g_cfgMx); g_cfg = c;
 }
@@ -274,7 +278,7 @@ static void postGhost(int x, int y, float z, bool visible, bool eraser, float al
 // Pencil approaches, lit on the side the Pencil leans to), tilt beam = the Pencil's shadow
 // (length = how far it leans), chevrons flowing along the beam toward the tip, cap marker, centre dot.
 struct GhostLook {
-    int style = 1;             // 0 classic ring, 1 rich (glow + tilt)
+    int style = 2;             // 0 classic ring, 1 rich (glow + tilt), 2 natural (iPadOS-like, default)
     float scale = 1;           // dpi/96 * ghostSize
     float z = 1;               // hover distance 0 (touching) .. 1 (far)
     bool tilt = false; float alt = 1.5708f, az = 0;
@@ -296,7 +300,7 @@ static inline float gSeg(float px, float py, float ax, float ay, float bx, float
 struct GPx { float r = 0, g = 0, b = 0, a = 0; inline void over(GRgb c, float al) { if (al <= 0) return; if (al > 1) al = 1; float k = 1 - al; r = c.r * al + r * k; g = c.g * al + g * k; b = c.b * al + b * k; a = al + a * k; } };
 
 static int ghostCanvasSize(const GhostLook& L) {
-    float half = L.style == 0 ? 24 * L.scale : (20 + 3.5f + 50 + 6 + 18) * L.scale;
+    float half = L.style == 0 ? 24 * L.scale : L.style == 2 ? (36 + 12) * L.scale + 4 : (20 + 3.5f + 50 + 6 + 18) * L.scale;
     return ((int)ceilf(half) * 2) | 1;
 }
 
@@ -317,6 +321,63 @@ static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, i
             o.over(white, gSat(1.f - d / (1.3f * std::max(1.f, s * 0.6f))) * 0.9f);
             float op = L.opacity;
             px[j * size + i] = ((uint32_t)(o.a * op * 255) << 24) | ((uint32_t)(o.r * op * 255) << 16) | ((uint32_t)(o.g * op * 255) << 8) | (uint32_t)(o.b * op * 255);
+        }
+        return;
+    }
+
+    if (L.style == 2) { // natural (default): iPadOS-like translucent disc + the Pencil's soft shadow
+        const float px1 = 1.f;                                   // hairlines stay one device pixel wide
+        const float Rd = (5.5f + 3.5f * zc) * s;                 // disc shrinks a little as the Pencil comes closer
+        const float fadeIn = 0.5f + 0.5f * near_;                // and gets more solid
+        const float dirx = cosf(L.az), diry = sinf(L.az);
+        float lean = L.tilt && L.showTilt ? gSat(cosf(L.alt) / cosf(0.30f)) : 0;
+        const float Ls = 36 * s * lean;                          // shadow length: how far the Pencil leans
+        const float lift = 1 + 1.6f * zc;                        // higher above the glass = softer shadow
+        GRgb tint = gMix(white, gRgb(L.colA), 0.45f);
+        GRgb erz = gMix(white, gRgb(L.eraserCol), 0.6f);
+        const float maxR = std::max(Rd + 8 * s, Ls + 10 * s);
+        for (int j = j0; j < j1; j++) {
+            uint32_t* row = px + j * size;
+            float y = j + 0.5f - c;
+            for (int i = 0; i < size; i++) {
+                float x = i + 0.5f - c, d = sqrtf(x * x + y * y);
+                if (d > maxR) { row[i] = 0; continue; }
+                GPx o;
+                // 1 Pencil shadow: starts under the tip, widens and blurs towards the cap, like a real one
+                if (Ls > 1.5f * s) {
+                    float t; float dist = gSeg(x, y, 0, 0, dirx * Ls, diry * Ls, &t);
+                    float w = (0.9f + 2.4f * t) * s;                         // half-width
+                    float blur = (1.0f + 2.8f * t) * s * lift;
+                    float a = 0.20f * (1 - 0.65f * t) / lift * (1 - gSmooth(-blur, blur, dist - w));
+                    o.over(black, a * fadeIn);
+                    // faint light core: invisible on paper, keeps the lean readable on dark canvases
+                    float core = (1 - gSmooth(-0.8f * s * lift, 0.8f * s * lift, dist - 0.35f * w));
+                    o.over(white, 0.10f * (1 - t) * core / lift * fadeIn);
+                }
+                // 2 soft drop shadow of the disc (slightly down, like UI elements on iPad)
+                float dy = y - 0.8f * s, dd = sqrtf(x * x + dy * dy);
+                float ds = L.eraser ? fabsf(dd - Rd) - std::max(1.2f, 0.9f * s) : dd - Rd; // a ring casts a ring
+                o.over(black, 0.16f * expf(-std::max(0.f, ds) * std::max(0.f, ds) / (2.2f * s * 2.2f * s)) * fadeIn);
+                if (!L.eraser) {
+                    // 3 translucent disc + hairline rim (dark outside, light inside) so it reads on any canvas
+                    o.over(tint, 0.42f * gSat(Rd - d + 0.5f) * fadeIn);
+                    o.over(black, 0.30f * gSat(1 - fabsf(d - Rd - 0.5f * px1) / px1) * fadeIn);
+                    o.over(white, 0.55f * gSat(1 - fabsf(d - Rd + 0.6f * px1) / px1) * fadeIn);
+                } else {
+                    // eraser: hollow ring, the way iPadOS previews an eraser
+                    float rw = std::max(1.2f, 0.9f * s);
+                    o.over(black, 0.35f * gSat(1 - fabsf(d - Rd - rw * 0.5f - 0.8f) / px1) * fadeIn);
+                    o.over(erz, 0.95f * gSat(rw * 0.5f - fabsf(d - Rd) + 0.5f) * fadeIn);
+                    o.over(black, 0.35f * gSat(1 - fabsf(d - Rd + rw * 0.5f + 0.8f) / px1) * fadeIn);
+                }
+                // 4 hotspot: a tiny dark point with a white rim, only as big as precision needs
+                float rdot = std::max(1.1f, 0.75f * s);
+                o.over(white, 0.9f * gSat(rdot + 1.0f - d + 0.5f) * fadeIn);
+                o.over(GRgb{ 0.11f, 0.11f, 0.12f }, gSat(rdot - d + 0.5f));
+                float op = L.opacity;
+                row[i] = ((uint32_t)(gSat(o.a * op) * 255) << 24) | ((uint32_t)(gSat(o.r * op) * 255) << 16) |
+                         ((uint32_t)(gSat(o.g * op) * 255) << 8) | (uint32_t)(gSat(o.b * op) * 255);
+            }
         }
         return;
     }
@@ -431,7 +492,7 @@ static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, i
 // Big ghosts (large size setting on a high-DPI screen) are split into row bands across cores.
 static void ghostShade(uint32_t* px, int size, const GhostLook& L) {
     int bands = size * size > 120000 ? (int)std::min<unsigned>(8, std::max(1u, std::thread::hardware_concurrency() / 2)) : 1;
-    if (L.style == 0 || bands <= 1) { ghostShadeRows(px, size, L, 0, size); return; }
+    if (L.style == 0 || bands <= 1) { ghostShadeRows(px, size, L, 0, size); return; } // classic ignores bands
     std::vector<std::thread> t;
     for (int b = 1; b < bands; b++) t.emplace_back(ghostShadeRows, px, size, std::cref(L), size * b / bands, size * (b + 1) / bands);
     ghostShadeRows(px, size, L, 0, size / bands);
@@ -479,7 +540,7 @@ static LRESULT CALLBACK ghostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         static uint64_t lastShade = 0; static int lastSize = 0; static bool stale = false;
         uint64_t now = nowUs();
         bool styleChanged = g_ghostStyleDirty.exchange(false);
-        bool animate = c.ghostAnim && c.ghostStyle == 1;
+        bool animate = c.ghostAnim && c.ghostStyle == 1; // natural and classic are still images
         if (m == WM_TIMER && !animate && !stale) return 0;
         if (m == WM_TIMER || styleChanged || size != lastSize || !shown || now - lastShade > 8000) {
             ghostShade(ghostCanvas(size), size, L); lastShade = now; lastSize = size; stale = false;
@@ -512,6 +573,8 @@ static int ghostShot(const std::wstring& dir) {
         { "eraser_mid", 1, 0.45f, 0.8f, 0.9f, true, true, 0.8f },
         { "no_tilt_data", 1, 0.6f, 1.57f, 0.f, false, false, 1.0f },
         { "classic", 0, 0.5f, 1.57f, 0.f, false, false, 0.f },
+        { "nat_far_vertical", 2, 0.95f, 1.55f, 0.f, true, false, 0 }, { "nat_mid_lean", 2, 0.5f, 0.8f, 0.5f, true, false, 0 },
+        { "nat_near_flat", 2, 0.05f, 0.4f, 2.3f, true, false, 0 }, { "nat_eraser", 2, 0.4f, 0.9f, -1.2f, true, true, 0 },
     };
     Config c = cfg();
     for (auto& k : cases) {
@@ -1053,6 +1116,7 @@ struct Usbmux {
             g_usbDeviceCount = (int)usbDevices.size(); g_statusDirty = true;
         }
     }
+    int lastId = -1;   // device the last successful connectDevice() reached
     SOCKET connectDevice(uint16_t port) {
         for (auto& [id, next] : usbDevices) {
             if (nowUs() < next) continue;
@@ -1062,7 +1126,7 @@ struct Usbmux {
             auto pk = muxPacket(muxPlist("Connect", extra), 2);
             std::string reply;
             if (sendAll(s, pk.data(), (int)pk.size()) && muxRead(s, reply, 1500) && plistValue(reply, "Number") == "0") {
-                setNoDelay(s); logf("usbmux: connected to device %d port %u", id, port); return s;
+                setNoDelay(s); logf("usbmux: connected to device %d port %u", id, port); lastId = id; return s;
             }
             logf("usbmux: device %d refused port %u (Pero not open on the iPad?) result=%s", id, port, plistValue(reply, "Number").c_str());
             closesocket(s);
@@ -1070,6 +1134,16 @@ struct Usbmux {
         return INVALID_SOCKET;
     }
 };
+
+// One-shot usbmux connect to a port on a known device (used from the video thread).
+static SOCKET muxConnectPort(int id, uint16_t port) {
+    SOCKET s = tcpConnect("127.0.0.1", 27015, 300); if (s == INVALID_SOCKET) return s;
+    char extra[160]; snprintf(extra, sizeof extra, "<key>DeviceID</key><integer>%d</integer><key>PortNumber</key><integer>%d</integer>", id, (int)htons(port));
+    auto pk = muxPacket(muxPlist("Connect", extra), 3);
+    std::string reply;
+    if (sendAll(s, pk.data(), (int)pk.size()) && muxRead(s, reply, 1500) && plistValue(reply, "Number") == "0") { setNoDelay(s); return s; }
+    closesocket(s); return INVALID_SOCKET;
+}
 
 // ================================================================ session with the iPad
 enum Path { PATH_NONE = 0, PATH_USB = 1, PATH_UDP = 2, PATH_TCP = 3 };
@@ -1083,7 +1157,7 @@ static std::string g_connectIp; // "connect <ip>" from the settings app
 
 struct Session {
     SOCKET tcp = INVALID_SOCKET, udp = INVALID_SOCKET;
-    bool usb = false;
+    bool usb = false; int usbId = -1;
     uint32_t id = 0;
     std::string ip;
     std::vector<uint8_t> rx;
@@ -1130,6 +1204,7 @@ static std::vector<uint8_t> settingsPayload() {
     kv("fingerMode", std::to_string(c.fingerMode));
     kv("trail", c.ipadTrail ? "1" : "0"); kv("aspect", c.ipadAspect ? "1" : "0"); kv("ghost", c.ipadGhost ? "1" : "0");
     kv("expressSide", std::to_string(c.expressSide)); kv("expressKeys", c.expressOn ? "1" : "0");
+    kv("stream", c.stream ? "1" : "0");
     kv("express.count", std::to_string(c.express.size()));
     for (size_t i = 0; i < c.express.size(); i++) kv("express." + std::to_string(i) + ".label", c.express[i].label);
     std::vector<uint8_t> b(t.begin(), t.end()); return b;
@@ -1258,6 +1333,9 @@ static void parseStream(Session& s) {
     s.rx.erase(s.rx.begin(), s.rx.begin() + off);
 }
 
+static VideoStreamer g_video;
+static RECT videoTarget() { return target(); }
+
 static void broadcastStatus(const Session& s) {
     std::string peer; { std::lock_guard<std::mutex> l(g_peerMx); peer = g_peerName; }
     char b[256];
@@ -1266,6 +1344,10 @@ static void broadcastStatus(const Session& s) {
              g_rtt.load(), (g_eraserToggle || g_eraserHold) ? 1 : 0, g_usbService ? 1 : 0, g_usbDeviceCount.load(), g_usbCableCount.load(), blender, s.active() ? s.ip.c_str() : "-");
     char st[96]; snprintf(st, sizeof st, " pen=%llu retry=%llu fail=%llu", g_pen.injected, g_pen.retried, g_pen.failures);
     std::string line(b); line.insert(line.find(" peer="), st);
+    if (g_video.running()) {
+        char v[96]; snprintf(v, sizeof v, " video=%dx%d vfps=%.0f vmbps=%.1f", g_video.width.load(), g_video.height.load(), g_video.fps.load(), g_video.mbps.load());
+        line.insert(line.find(" peer="), v);
+    }
     hubBroadcast(line + (s.active() ? peer : ""));
     std::string dev = "devices";
     { std::lock_guard<std::mutex> l(g_candMx); for (auto& c : g_cands) dev += " " + c.ip + "|" + c.name; }
@@ -1283,7 +1365,7 @@ static void netThread() {
         // USB beats Wi-Fi: upgrade even while a Wi-Fi session is running
         if (c.useUsb && (!s.active() || !s.usb) && !mux.usbDevices.empty()) {
             SOCKET u = mux.connectDevice(kTcpPort);
-            if (u != INVALID_SOCKET) { if (s.active()) closeSession(s, "switching to USB"); handshake(s, u, true, "usb"); }
+            if (u != INVALID_SOCKET) { if (s.active()) closeSession(s, "switching to USB"); if (handshake(s, u, true, "usb")) s.usbId = mux.lastId; }
         }
         std::string forced; { std::lock_guard<std::mutex> l(g_cmdMx); forced.swap(g_connectIp); }
         if (!forced.empty()) { if (s.active()) closeSession(s, "user picked another iPad"); nextWifiTry = 0; }
@@ -1353,8 +1435,25 @@ static void netThread() {
             if (!s.usb && g_path == PATH_UDP && (int64_t)(now - s.lastUdpRx) > 1500000) { g_path = PATH_TCP; logf("udp path stale, using tcp"); postStatus(); }
             if ((int64_t)(now - s.lastRx) > 3000000) closeSession(s, "timeout");
         }
+        // screen streaming: its own thread and TCP connection, started and stopped with the session
+        {
+            static std::string videoKey; static uint64_t nextVideo = 0;
+            bool want = s.active() && c.stream && (s.usb || !c.streamUsbOnly);
+            char key[96]; snprintf(key, sizeof key, "%u/%d/%d/%d", s.id, s.usb ? s.usbId : -1, c.streamFps, c.streamKbps);
+            if (want && (!g_video.running() || videoKey != key) && (int64_t)(now - nextVideo) >= 0) {
+                nextVideo = now + 2000000; videoKey = key;
+                bool usb = s.usb; int dev = s.usbId; std::string ip = s.ip;
+                StreamOptions o; o.fps = c.streamFps; o.kbps = c.streamKbps;
+                logf("video: starting (%s)", usb ? "USB" : ip.c_str());
+                g_video.start([usb, dev, ip]() { return usb ? muxConnectPort(dev, kVideoPort) : tcpConnect(ip.c_str(), kVideoPort, 1500); },
+                              o, StreamHooks{ videoTarget, logf });
+            } else if (!want && g_video.running()) {
+                logf("video: stopping"); g_video.stop(); videoKey.clear();
+            }
+        }
         if (g_statusDirty.exchange(false) || (int64_t)(now - lastHubStatus) > 1000000) { lastHubStatus = now; broadcastStatus(s); }
     }
+    g_video.stop();
     closeSession(s, "quit");
 }
 
@@ -1550,6 +1649,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
         wc.lpfnWndProc = ghostProc; wc.lpszClassName = L"PeroGhost"; RegisterClassW(&wc);
         g_ghostWnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                      L"PeroGhost", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
+        SetWindowDisplayAffinity(g_ghostWnd, WDA_EXCLUDEFROMCAPTURE); // keep the ghost out of the stream to the iPad (and screenshots)
         // standalone: class "PeroTray" (installer looks for it to stop us); engine: hidden "PeroEngine"
         wc.lpfnWndProc = msgProc; wc.lpszClassName = g_engine ? L"PeroEngine" : L"PeroTray"; RegisterClassW(&wc);
         g_msgWnd = CreateWindowExW(0, wc.lpszClassName, L"Pero", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);

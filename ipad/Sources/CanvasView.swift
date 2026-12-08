@@ -10,6 +10,25 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     var onTrigger: ((String, Bool) -> Void)?
     var onGesture: ((UInt8, UInt8, Float, Float, Float, Float) -> Void)?
     var onTouches: (([FingerContact]) -> Void)?
+    /// active area in device pixels, whenever it changes (the PC sizes the screen stream to it)
+    var onActivePixels: ((Int, Int) -> Void)?
+
+    /// PC screen stream, shown under the pen feedback inside the active area
+    private var videoLayer: CALayer?
+    var videoVisible = false {
+        didSet {
+            guard videoVisible != oldValue else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            videoLayer?.isHidden = !videoVisible
+            gridLayer.isHidden = videoVisible
+            CATransaction.commit()
+        }
+    }
+    func attachVideo(_ l: CALayer) {
+        videoLayer = l
+        layer.insertSublayer(l, at: 0)
+        setNeedsLayout()
+    }
 
     var screenAspect: CGFloat = 16.0 / 9.0 { didSet { setNeedsLayout() } }
     var settings = RemoteSettings() { didSet { if settings != oldValue { applySettings(old: oldValue) } } }
@@ -121,6 +140,9 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         activeRect = r.integral
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for l in [gridLayer, dimLayer, areaLayer, trailLayer, ghostLayer] { l.frame = bounds }
+        videoLayer?.frame = activeRect
+        let scale = window?.screen.scale ?? traitCollection.displayScale
+        onActivePixels?(Int(activeRect.width * scale), Int(activeRect.height * scale))
         let dim = UIBezierPath(rect: bounds); dim.append(UIBezierPath(rect: activeRect))
         dimLayer.path = dim.cgPath
         areaLayer.path = UIBezierPath(rect: activeRect.insetBy(dx: 0.5, dy: 0.5)).cgPath

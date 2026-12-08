@@ -14,7 +14,7 @@ namespace Pero.Controls
     /// </summary>
     public sealed class GhostLook
     {
-        public int Style = 1;              // 0 classic ring, 1 rich (glow + tilt)
+        public int Style = 2;              // 0 classic ring, 1 rich (glow + tilt), 2 natural (iPadOS-like)
         public double Scale = 1;
         public double Z = 0.5;             // hover distance 0..1
         public bool Tilt = true; public double Alt = 0.8, Az = 0.4;
@@ -42,7 +42,7 @@ namespace Pero.Controls
             public void Over(Rgb c, float al) { if (al <= 0) return; if (al > 1) al = 1; float k = 1 - al; R = c.R * al + R * k; G = c.G * al + G * k; B = c.B * al + B * k; A = al + A * k; }
         }
 
-        public static int CanvasSize(GhostLook L) => ((int)Math.Ceiling(L.Style == 0 ? 24 * L.Scale : (20 + 3.5 + 50 + 6 + 18) * L.Scale) * 2) | 1;
+        public static int CanvasSize(GhostLook L) => ((int)Math.Ceiling(L.Style == 0 ? 24 * L.Scale : L.Style == 2 ? 48 * L.Scale + 4 : (20 + 3.5 + 50 + 6 + 18) * L.Scale) * 2) | 1;
 
         public static void Shade(uint[] px, int size, GhostLook L)
         {
@@ -63,6 +63,55 @@ namespace Pero.Controls
                     o.Over(A, Sat(1f - MathF.Abs(d - R0) / (0.9f * Math.Max(1f, s * 0.6f))));
                     o.Over(white, Sat(1f - d / (1.3f * Math.Max(1f, s * 0.6f))) * 0.9f);
                     px[j * size + i] = Pack(o, op);
+                }
+                return;
+            }
+
+            if (L.Style == 2) // natural (default): iPadOS-like translucent disc + the Pencil's soft shadow
+            {
+                float Rd = (5.5f + 3.5f * zc) * s, fadeIn = 0.5f + 0.5f * near;
+                float ndx = MathF.Cos((float)L.Az), ndy = MathF.Sin((float)L.Az);
+                float nlean = L.Tilt && L.ShowTilt ? Sat(MathF.Cos((float)L.Alt) / MathF.Cos(0.30f)) : 0;
+                float Ls = 36 * s * nlean, lift = 1 + 1.6f * zc;
+                Rgb tint = Mix(white, Of(L.ColA), 0.45f), erz = Mix(white, Of(L.EraserCol), 0.6f);
+                float rw = Math.Max(1.2f, 0.9f * s), rdot = Math.Max(1.1f, 0.75f * s);
+                float maxRn = Math.Max(Rd + 8 * s, Ls + 10 * s);
+                for (int j = 0; j < size; j++)
+                {
+                    float y = j + 0.5f - c;
+                    for (int i = 0; i < size; i++)
+                    {
+                        float x = i + 0.5f - c, d = MathF.Sqrt(x * x + y * y);
+                        if (d > maxRn) { px[j * size + i] = 0; continue; }
+                        var o = new Px();
+                        if (Ls > 1.5f * s)
+                        {
+                            float dist = Seg(x, y, 0, 0, ndx * Ls, ndy * Ls, out float t);
+                            float w = (0.9f + 2.4f * t) * s, blur = (1.0f + 2.8f * t) * s * lift;
+                            o.Over(black, 0.20f * (1 - 0.65f * t) / lift * (1 - Smooth(-blur, blur, dist - w)) * fadeIn);
+                            float core = 1 - Smooth(-0.8f * s * lift, 0.8f * s * lift, dist - 0.35f * w);
+                            o.Over(white, 0.10f * (1 - t) * core / lift * fadeIn);
+                        }
+                        float dy = y - 0.8f * s, dd = MathF.Sqrt(x * x + dy * dy);
+                        float ds = L.Eraser ? MathF.Abs(dd - Rd) - rw : dd - Rd;
+                        float dsp = Math.Max(0f, ds);
+                        o.Over(black, 0.16f * MathF.Exp(-dsp * dsp / (2.2f * s * 2.2f * s)) * fadeIn);
+                        if (!L.Eraser)
+                        {
+                            o.Over(tint, 0.42f * Sat(Rd - d + 0.5f) * fadeIn);
+                            o.Over(black, 0.30f * Sat(1 - MathF.Abs(d - Rd - 0.5f)) * fadeIn);
+                            o.Over(white, 0.55f * Sat(1 - MathF.Abs(d - Rd + 0.6f)) * fadeIn);
+                        }
+                        else
+                        {
+                            o.Over(black, 0.35f * Sat(1 - MathF.Abs(d - Rd - rw * 0.5f - 0.8f)) * fadeIn);
+                            o.Over(erz, 0.95f * Sat(rw * 0.5f - MathF.Abs(d - Rd) + 0.5f) * fadeIn);
+                            o.Over(black, 0.35f * Sat(1 - MathF.Abs(d - Rd + rw * 0.5f + 0.8f)) * fadeIn);
+                        }
+                        o.Over(white, 0.9f * Sat(rdot + 1.0f - d + 0.5f) * fadeIn);
+                        o.Over(new Rgb(0.11f, 0.11f, 0.12f), Sat(rdot - d + 0.5f));
+                        px[j * size + i] = Pack(o, op);
+                    }
                 }
                 return;
             }
@@ -203,7 +252,7 @@ namespace Pero.Controls
             Look.Time = t;
             // the preview is a fixed box: big sizes are shown slightly reduced so the whole ghost stays visible
             var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
-            Look.Scale = Math.Min(SizeSetting, 1.25) * dpi;
+            Look.Scale = Math.Min(SizeSetting, Look.Style == 2 ? 3.0 : 1.25) * dpi; // natural is compact enough to show at full size
             int size = GhostShader.CanvasSize(Look);
             if (bmp == null || bmp.PixelWidth != size)
             {

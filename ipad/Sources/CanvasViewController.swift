@@ -4,6 +4,8 @@ import UIKit
 final class CanvasViewController: UIViewController, UIPencilInteractionDelegate {
     private let canvas = CanvasView()
     private let server = PeroServer(deviceName: UIDevice.current.name)
+    private let video = VideoReceiver()
+    private var videoInfo = ""
     private let hud = UILabel()
     private let gear = UIImageView(image: UIImage(systemName: "info.circle"))
     private var panel: InfoPanel?
@@ -50,6 +52,21 @@ final class CanvasViewController: UIViewController, UIPencilInteractionDelegate 
         }
         server.onSettings = { [weak self] s in self?.canvas.settings = s }
         server.start()
+
+        canvas.attachVideo(video.layer)
+        canvas.onActivePixels = { [video] w, h in video.setPixelSize(w, h) }
+        video.onActive = { [weak self] on in
+            guard let self else { return }
+            self.canvas.videoVisible = on
+            if !on { self.videoInfo = "" }
+            self.refreshHud()
+        }
+        video.onStats = { [weak self] w, h, fps in
+            guard let self, w > 0 else { return }
+            self.videoInfo = "screen \(w)×\(h) · \(Int(fps.rounded())) fps"
+            self.refreshHud()
+        }
+        video.start()
         refreshHud()
     }
 
@@ -84,6 +101,7 @@ final class CanvasViewController: UIViewController, UIPencilInteractionDelegate 
             line = "○ Waiting for PC — run Pero on Windows · \(ips.isEmpty ? "no network" : ips)"
         }
         if status.eraser { line += "  · ERASER" }
+        if status.connected, !videoInfo.isEmpty { line += "  · " + videoInfo }
         if let e = status.listenerError { line += "\n⚠︎ \(e)" } else if let f = flashText { line += "\n\(f)" }
         hud.text = line
         hud.textColor = status.connected ? UIColor(white: 1, alpha: 0.45) : UIColor(red: 1, green: 0.8, blue: 0.4, alpha: 0.8)

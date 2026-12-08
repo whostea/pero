@@ -21,6 +21,8 @@ namespace Pero.Core
         public int UsbDevices;
         public int UsbCable;        // Apple devices Windows sees on USB, even without Apple's service
         public int BlenderClients;
+        public string Video = "";   // "WxH" while the screen is streamed to the iPad
+        public double VideoFps, VideoMbps;
         public string Ip = "";
         public string Peer = "";
         public EngineStatus Copy() => (EngineStatus)MemberwiseClone();
@@ -205,6 +207,9 @@ namespace Pero.Core
                             case "usbsvc": st.UsbService = val == "1"; break;
                             case "usbdev": st.UsbDevices = int.Parse(val); break;
                             case "usbcable": st.UsbCable = int.Parse(val); break;
+                            case "video": st.Video = val; break;
+                            case "vfps": st.VideoFps = double.Parse(val, CultureInfo.InvariantCulture); break;
+                            case "vmbps": st.VideoMbps = double.Parse(val, CultureInfo.InvariantCulture); break;
                             case "blender": st.BlenderClients = int.Parse(val); break;
                             case "ip": st.Ip = val == "-" ? "" : val; break;
                         }

@@ -5,8 +5,11 @@ pressure, tilt, hover and eraser work in Photoshop, Krita, Clip Studio Paint, Bl
 that supports a Surface pen.
 
 * **Pressure, tilt, roll, eraser**, with a pressure curve editor, dead zone, min/max and smoothing
-* **Hover ghost**: while the Pencil hovers over the iPad, a ghost dot follows it on the PC **without moving your mouse cursor**
-  (or switch to real pen hover if your app needs it)
+* **Hover ghost**: while the Pencil hovers over the iPad, a quiet iPadOS-style disc with the Pencil's soft shadow (showing
+  tilt) follows it on the PC **without moving your mouse cursor**. There is also a rich style with glow and arrows, or
+  real pen hover if your app needs it
+* **Your screen on the iPad**: the mapped monitor or region is streamed live to the iPad (hardware H.264), so you draw
+  where you look
 * **Wi‑Fi or USB**, found automatically. On Wi‑Fi pen data goes over UDP with 8× redundancy, so a lost packet never leaves the
   pen stuck. USB is preferred when both work: its latency is lower and steadier
 * **Fingers**: gestures (pinch = zoom, two-finger drag = pan, 2/3/4-finger tap, long press), a 10-point touchscreen, or a

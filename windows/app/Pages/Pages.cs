@@ -170,16 +170,17 @@ namespace Pero.Pages
             var look = new Grid();
             look.ColumnDefinitions.Add(new ColumnDefinition()); look.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var rows = new StackPanel();
-            rows.Children.Add(Row("Style", "Rich: glow, distance ring, tilt beam and arrows. Classic: a plain ring.",
-                Segmented(new[] { "Rich", "Classic" }, () => S.Int("ghostStyle", 1) == 1 ? 0 : 1, i => { S.SetInt("ghostStyle", i == 0 ? 1 : 0); SyncPreview(); })));
-            rows.Children.Add(Row("Show tilt", "A beam points where the Pencil leans — the longer, the flatter you hold it.",
+            rows.Children.Add(Row("Style", "Natural: a quiet disc and the Pencil's soft shadow, like iPadOS. Rich: glow, tilt beam and arrows. Classic: a plain ring.",
+                Segmented(new[] { "Natural", "Rich", "Classic" }, () => S.Int("ghostStyle", 2) switch { 2 => 0, 1 => 1, _ => 2 },
+                          i => { S.SetInt("ghostStyle", i switch { 0 => 2, 1 => 1, _ => 0 }); SyncPreview(); })));
+            rows.Children.Add(Row("Show tilt", "The Pencil's shadow points where it leans — the longer, the flatter you hold it.",
                 Toggle(() => S.Bool("ghostTilt", true), b => { S.SetBool("ghostTilt", b); SyncPreview(); })));
-            rows.Children.Add(Row("Animate", "Arrows flow towards the tip and the colours slowly turn.",
+            rows.Children.Add(Row("Animate", "Rich style only: arrows flow towards the tip and the colours slowly turn.",
                 Toggle(() => S.Bool("ghostAnim", true), b => { S.SetBool("ghostAnim", b); SyncPreview(); })));
             rows.Children.Add(Row("Size", null, Slider(0.4, 3, () => S.Num("ghostSize", 1), v => { S.SetNum("ghostSize", v); SyncPreview(); })));
             rows.Children.Add(Row("Opacity", null, Slider(0.15, 1, () => S.Num("ghostOpacity", 1), v => { S.SetNum("ghostOpacity", v); SyncPreview(); })));
-            rows.Children.Add(Row("Main color", null, Swatches("ghostColor", "FFFFFF", _ => SyncPreview())));
-            rows.Children.Add(Row("Second color", "The gradient runs from the main colour to this one.", Swatches("ghostColor2", "A07BFF", _ => SyncPreview())));
+            rows.Children.Add(Row("Color", "Natural tints the disc lightly with it.", Swatches("ghostColor", "FFFFFF", _ => SyncPreview())));
+            rows.Children.Add(Row("Second color", "Rich style: the gradient runs from the first colour to this one.", Swatches("ghostColor2", "A07BFF", _ => SyncPreview())));
             rows.Children.Add(Row("Eraser color", null, Swatches("eraserColor", "FF7366", _ => SyncPreview())));
             look.Children.Add(rows);
             preview.Margin = new Thickness(24, 8, 0, 0); preview.VerticalAlignment = VerticalAlignment.Top;
@@ -198,7 +199,7 @@ namespace Pero.Pages
         void SyncPreview()
         {
             var L = preview.Look;
-            L.Style = S.Int("ghostStyle", 1); L.ShowTilt = S.Bool("ghostTilt", true); L.Anim = S.Bool("ghostAnim", true);
+            L.Style = S.Int("ghostStyle", 2); L.ShowTilt = S.Bool("ghostTilt", true); L.Anim = S.Bool("ghostAnim", true);
             L.ColA = Hex(S.Str("ghostColor", "FFFFFF"), 0xFFFFFF); L.ColB = Hex(S.Str("ghostColor2", "A07BFF"), 0xA07BFF);
             L.EraserCol = Hex(S.Str("eraserColor", "FF7366"), 0xFF7366); L.Opacity = S.Num("ghostOpacity", 1);
             preview.SizeSetting = S.Num("ghostSize", 1);
@@ -236,6 +237,7 @@ namespace Pero.Pages
     {
         readonly MonitorMap map = new();
         readonly TextBlock info = Text("", 12.5, "TextDim");
+        readonly TextBlock streamState = Text("", 12.5, "TextDim");
 
         public MappingPage()
         {
@@ -260,7 +262,29 @@ namespace Pero.Pages
             View = Page("Screen mapping", "Which part of your desktop the iPad surface covers. The iPad shows a frame with the same proportions, so circles stay round.",
                 Card("Area", mode, new Border { Height = 12 }, map, info),
                 Card("iPad surface",
-                    Row("Keep proportions", "Letterbox the iPad surface to the PC area's aspect ratio (recommended).", Toggle(() => S.Bool("ipadAspect", true), b => S.SetBool("ipadAspect", b)))));
+                    Row("Keep proportions", "Letterbox the iPad surface to the PC area's aspect ratio (recommended).", Toggle(() => S.Bool("ipadAspect", true), b => S.SetBool("ipadAspect", b)))),
+                Card("Screen on the iPad", "Shows the mapped area live on the iPad, so you draw where you look. Hardware H.264 (NVIDIA, AMD or Intel graphics); frames are only sent when the screen changes.",
+                    Row("Show the PC screen on the iPad", null, Toggle(() => S.Bool("stream", false), b => S.SetBool("stream", b))),
+                    Row("Frame rate", "120 needs an iPad with ProMotion and a strong link.",
+                        Segmented(new[] { "30", "60", "120" }, () => S.Int("streamFps", 60) switch { <= 30 => 0, <= 60 => 1, _ => 2 },
+                                  i => S.SetInt("streamFps", i switch { 0 => 30, 1 => 60, _ => 120 }))),
+                    Row("Quality", "Higher looks sharper but needs more bandwidth. Wi‑Fi: Balanced. USB: High or Max.",
+                        Segmented(new[] { "Light", "Balanced", "High", "Max" }, () => S.Int("streamKbps", 30000) switch { <= 10000 => 0, <= 30000 => 1, <= 60000 => 2, _ => 3 },
+                                  i => S.SetInt("streamKbps", i switch { 0 => 10000, 1 => 30000, 2 => 60000, _ => 100000 }))),
+                    Row("Only over USB", "Keep Wi‑Fi for the pen alone.", Toggle(() => S.Bool("streamUsbOnly", false), b => S.SetBool("streamUsbOnly", b))),
+                    streamState));
+            OnStatus(StreamState);
+        }
+
+        void StreamState()
+        {
+            var s = E.Status;
+            streamState.Margin = new Thickness(0, 8, 0, 0);
+            streamState.Text = !S.Bool("stream", false) ? "Off."
+                : s.Video.Length > 0 ? $"Streaming {s.Video} · {s.VideoFps:0} fps · {s.VideoMbps:0.0} Mbit/s"
+                : !s.Connected ? "Starts when the iPad connects."
+                : S.Bool("streamUsbOnly", false) && s.Path != 1 ? "Waiting for USB."
+                : "Starting… (update the iPad app if this stays)";
         }
 
         void Info()

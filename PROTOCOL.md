@@ -13,6 +13,7 @@ All integers little-endian, floats IEEE-754 f32. Strings are `u8 n, n bytes UTF-
 |-------|-------|------|
 | 47810 | TCP   | control + pen (USB via usbmux, or Wi-Fi). Bonjour `_pero._tcp` |
 | 47811 | UDP   | low-latency pen path on Wi-Fi |
+| 47812 | TCP   | screen stream PC→iPad (separate connection so video never delays pen data), see "Video" |
 
 Frame: `u16 len` (type + payload bytes), `u8 type`, payload.
 UDP datagram: `u32 session` followed by one or more frames.
@@ -64,8 +65,25 @@ TOUCH is sent in finger modes 2 (touchscreen) and 3 (trackpad): every frame list
 ### SETTINGS keys
 
 `fingerMode` (0 off, 1 gestures, 2 touchscreen, 3 trackpad), `trail`, `aspect`, `ghost` (0/1: iPad-side drawing aids),
-`expressSide` (0 left, 1 right), `expressKeys` (0/1), `express.count`, `express.<i>.label`.
+`expressSide` (0 left, 1 right), `expressKeys` (0/1), `express.count`, `express.<i>.label`, `stream` (0/1: the PC streams its screen).
 Sent after HELLO_ACK and whenever the settings change. The PC owns all configuration.
+
+## Video (TCP 47812)
+
+The PC connects to the iPad (over usbmux on USB, directly on Wi-Fi) once a session is up and streaming is on.
+Framing: `u32 len` (type + payload bytes), `u8 type`, payload. Little-endian.
+
+| Type | Name    | Dir     | Payload |
+|------|---------|---------|---------|
+| 1    | HELLO   | iPad→PC | u16 maxW, u16 maxH (device pixels of the drawing area), u8 maxFps. Sent on connect and again when the area changes |
+| 3    | FRAME   | PC→iPad | u8 flags (1 = IDR), u64 captureTimeUs (PC clock), H.264 Annex-B access unit (SPS/PPS precede every IDR) |
+| 4    | KEYREQ  | iPad→PC | — (decoder needs an IDR) |
+| 5    | INFO    | PC→iPad | u16 w, u16 h, u8 fps of the stream that follows |
+
+The PC captures the mapped area (DXGI Desktop Duplication), scales it to fit `maxW × maxH` without upscaling, converts
+to NV12 BT.709 limited range on the GPU and encodes H.264 High with a hardware MFT in low-latency mode (no B-frames,
+IDR every 4 s and on request). Frames are only sent when the screen changes, so a static screen sends nothing.
+The pen ghost is excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
 
 ## Local hub (127.0.0.1:47830)
 
@@ -86,7 +104,7 @@ Engine → clients:
 
 | Line | Meaning |
 |------|---------|
-| `status connected=0/1 path=N rtt=ms eraser=0/1 usbsvc=0/1 usbdev=N blender=N ip=... pen=N retry=N fail=N peer=<name>` | about once a second and on change. `peer` is last and may contain spaces |
+| `status connected=0/1 path=N rtt=ms eraser=0/1 usbsvc=0/1 usbdev=N usbcable=N blender=N ip=... pen=N retry=N fail=N [video=WxH vfps=N vmbps=N] peer=<name>` | about once a second and on change. `peer` is last and may contain spaces. `usbcable` counts iPads Windows sees on USB even without Apple's service |
 | `devices ip\|name ...` | iPads found over Bonjour |
 | `pen sx sy raw out z contact inrange eraser tiltX tiltY nx ny` | live pen, at most every 4 ms. `sx sy` screen px (virtual desktop), `raw` iPad pressure, `out` pressure after the curve, `nx ny` normalized 0..1 |
 | `trigger <name> down\|up` | an iPad trigger fired |
