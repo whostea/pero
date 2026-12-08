@@ -50,6 +50,24 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     private var ghostX = OneEuro(), ghostY = OneEuro(), ghostZ = OneEuro()
     private var ghostTime: TimeInterval = 0
 
+    /// Hover and touch events arrive at the display's current refresh rate, and ProMotion drops that rate when
+    /// little changes on screen. While the Pencil is near, a display link asks for 120 Hz so samples keep coming fast.
+    private var rateLink: CADisplayLink?
+    private var rateOff: DispatchWorkItem?
+    private func keepFastRate() {
+        rateOff?.cancel()
+        if rateLink == nil {
+            let l = CADisplayLink(target: self, selector: #selector(rateTick))
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            l.add(to: .main, forMode: .common)
+            rateLink = l
+        }
+        let w = DispatchWorkItem { [weak self] in self?.rateLink?.invalidate(); self?.rateLink = nil }
+        rateOff = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
+    }
+    @objc private func rateTick() {}
+
     private let expressBar = UIStackView()
     private var expressButtons: [ExpressButton] = []
     private static let barWidth: CGFloat = 92
@@ -204,6 +222,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         fingers(event)
         guard penDown, let t = touches.first(where: { $0.type == .pencil }) else { return }
+        keepFastRate()
         let all = event?.coalescedTouches(for: t) ?? [t]
         onSamples?(all.map { sample($0, contact: true) })
         lastPoint = t.preciseLocation(in: self)
@@ -244,6 +263,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         switch g.state {
         case .began, .changed:
             if penDown { return }
+            keepFastRate()
             hovering = true
             outOfRange?.cancel()
             let p = g.location(in: self)

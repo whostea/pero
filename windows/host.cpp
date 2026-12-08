@@ -116,7 +116,7 @@ struct Config {
     float hoverSmooth = 0.5f;   // 0 off .. 1 very steady; hover only, never strokes
     bool tilt = true;
     float ghostSize = 1, ghostOpacity = 1; uint32_t ghostColor = 0xFFFFFF, ghostColor2 = 0xA07BFF, eraserColor = 0xFF7366;
-    int ghostStyle = 2; bool ghostTilt = true, ghostAnim = true, ghostContact = false;
+    int ghostStyle = 2; bool ghostTilt = true, ghostAnim = true, ghostContact = false, ghostGlide = true;
     std::string host, lastHost;
     bool useUsb = true, useWifi = true;
     int fingerMode = 1;         // 0 off, 1 gestures, 2 Windows touchscreen, 3 trackpad
@@ -165,7 +165,7 @@ static void loadConfig() {
     c.tilt = b("tilt", true);
     c.ghostSize = clampf(f("ghostSize", 1), 0.3f, 4); c.ghostOpacity = clampf(f("ghostOpacity", 1), 0.1f, 1);
     c.ghostColor = hex("ghostColor", 0xFFFFFF); c.ghostColor2 = hex("ghostColor2", 0xA07BFF); c.eraserColor = hex("eraserColor", 0xFF7366);
-    c.ghostStyle = std::clamp(i("ghostStyle", 2), 0, 2); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true); c.ghostContact = b("ghostContact", false);
+    c.ghostStyle = std::clamp(i("ghostStyle", 2), 0, 2); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true); c.ghostContact = b("ghostContact", false); c.ghostGlide = b("ghostGlide", true);
     c.host = s("host", ""); c.lastHost = s("lastHost", "");
     c.useUsb = b("useUsb", true); c.useWifi = b("useWifi", true);
     c.fingerMode = i("fingerMode", 1); c.trackpadSpeed = clampf(f("trackpadSpeed", 1.6f), 0.1f, 10);
@@ -260,17 +260,45 @@ static POINT toInjectSpace(POINT p) { return { p.x - GetSystemMetrics(SM_XVIRTUA
 
 // ================================================================ ghost overlay (UI thread owns the window)
 static HWND g_ghostWnd = nullptr, g_trayWnd = nullptr, g_msgWnd = nullptr;
-struct GhostState { float x, y; float z, alt, az; bool visible, eraser, tilt; };
+struct GhostState {
+    float x, y; float z, alt, az; bool visible, eraser, tilt;
+    // motion between samples: the iPad reports hover at its display rate (120 Hz at best), the ghost is
+    // drawn at the monitor's rate (often 144-240 Hz), so frames in between glide along the Pencil's velocity
+    float vx = 0, vy = 0;            // px/s
+    uint64_t tUs = 0;                // when this sample arrived
+    float interval = 1.f / 120;      // running average gap between samples
+    bool pinned = false;             // contact: stay exactly on the sample
+};
+static HANDLE g_ghostTimer = nullptr;            // high-resolution tick, one per monitor refresh while the ghost shows
+static std::atomic<uint32_t> g_ghostSamples{ 0 };
 static std::mutex g_ghostMx;
 static GhostState g_ghost{};
 static std::atomic<bool> g_ghostPending{ false }, g_ghostStyleDirty{ true };
 static const UINT WM_GHOST = WM_APP + 1, WM_TRAY = WM_APP + 2, WM_STATUSCHG = WM_APP + 3, WM_RELOAD = WM_APP + 4;
 static bool g_dry = false, g_nogui = false, g_engine = false;
 
-static void postGhost(float x, float y, float z, bool visible, bool eraser, float alt = 1.5708f, float az = 0, bool tilt = false) {
+static void postGhost(float x, float y, float z, bool visible, bool eraser, float alt = 1.5708f, float az = 0, bool tilt = false, bool pinned = false) {
     if (g_nogui || !g_ghostWnd) return;
-    { std::lock_guard<std::mutex> l(g_ghostMx); g_ghost = { x, y, z, alt, az, visible, eraser, tilt }; }
-    if (!g_ghostPending.exchange(true)) PostMessageW(g_ghostWnd, WM_GHOST, 0, 0);
+    bool changed;
+    {
+        std::lock_guard<std::mutex> l(g_ghostMx);
+        GhostState n{ x, y, z, alt, az, visible, eraser, tilt };
+        n.tUs = nowUs(); n.pinned = pinned; n.interval = g_ghost.interval;
+        if (visible && g_ghost.visible && !pinned && !g_ghost.pinned) {
+            float dt = (float)(n.tUs - g_ghost.tUs) * 1e-6f;
+            if (dt < 0.0015f) { n.vx = g_ghost.vx; n.vy = g_ghost.vy; }           // two samples in one packet
+            else if (dt < 0.1f) {
+                n.vx = g_ghost.vx + 0.6f * ((x - g_ghost.x) / dt - g_ghost.vx);
+                n.vy = g_ghost.vy + 0.6f * ((y - g_ghost.y) / dt - g_ghost.vy);
+                n.interval = g_ghost.interval + 0.15f * (dt - g_ghost.interval);
+            }
+        }
+        changed = visible != g_ghost.visible;
+        g_ghost = n;
+    }
+    if (visible) g_ghostSamples++;
+    // drawing is driven by the refresh-rate tick; a message is only needed to start or stop it
+    if (changed && !g_ghostPending.exchange(true)) PostMessageW(g_ghostWnd, WM_GHOST, 0, 0);
 }
 
 // ---------------------------------------------------------------- ghost "shader"
@@ -543,45 +571,81 @@ static GhostLook ghostLookFor(const GhostState& s, const Config& c, float dpiSca
     return L;
 }
 
-static LRESULT CALLBACK ghostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
-    static bool shown = false, timer = false;
-    if (m == WM_GHOST || m == WM_TIMER) {
-        if (m == WM_GHOST) g_ghostPending = false;
-        GhostState s; { std::lock_guard<std::mutex> l(g_ghostMx); s = g_ghost; }
-        if (!s.visible) {
-            if (shown) { ShowWindow(w, SW_HIDE); shown = false; }
-            if (timer) { KillTimer(w, 1); timer = false; }
-            return 0;
-        }
-        Config c = cfg();
-        int ix = (int)floorf(s.x), iy = (int)floorf(s.y);
-        UINT dpi = 96, dx, dy; HMONITOR hm = MonitorFromPoint({ ix, iy }, MONITOR_DEFAULTTONEAREST);
-        if (SUCCEEDED(GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &dx, &dy))) dpi = dx;
-        GhostLook L = ghostLookFor(s, c, dpi / 96.f);
-        L.ox = s.x - ix; L.oy = s.y - iy;
-        int size = ghostCanvasSize(L);
-        POINT src{ 0, 0 }, dst{ ix - size / 2, iy - size / 2 }; SIZE sz{ size, size };
-        static uint64_t lastShade = 0; static int lastSize = 0; static bool stale = false;
-        uint64_t now = nowUs();
-        bool styleChanged = g_ghostStyleDirty.exchange(false);
-        bool animate = c.ghostAnim && c.ghostStyle == 1; // natural and classic are still images
-        if (m == WM_TIMER && !animate && !stale) return 0;
-        if (m == WM_TIMER || styleChanged || size != lastSize || !shown || now - lastShade > 8000) {
-            ghostShade(ghostCanvas(size), size, L); lastShade = now; lastSize = size; stale = false;
+static float monitorHz(HMONITOR hm) {
+    static HMONITOR last = nullptr; static float hz = 60; static uint64_t at = 0;
+    uint64_t now = nowUs();
+    if (hm == last && now - at < 2000000) return hz;
+    last = hm; at = now; hz = 60;
+    MONITORINFOEXW mi{}; mi.cbSize = sizeof mi; DEVMODEW dm{}; dm.dmSize = sizeof dm;
+    if (GetMonitorInfoW(hm, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+        hz = clampf((float)dm.dmDisplayFrequency, 30, 500);
+    return hz;
+}
+
+// One ghost frame. Called once per monitor refresh while the ghost is visible (see the main loop).
+static void ghostFrame(HWND w) {
+    static bool shown = false, ticking = false;
+    static uint64_t lastShade = 0, shadeCost = 0, statAt = 0; static int lastSize = 0;
+    static uint32_t statFrames = 0, statShades = 0; static uint64_t lastSig = 0;
+    GhostState s; { std::lock_guard<std::mutex> l(g_ghostMx); s = g_ghost; }
+    if (!s.visible) {
+        if (shown) { ShowWindow(w, SW_HIDE); shown = false; }
+        if (ticking) { CancelWaitableTimer(g_ghostTimer); ticking = false; }
+        return;
+    }
+    Config c = cfg();
+    uint64_t now = nowUs();
+    // glide: continue along the Pencil's velocity until the next sample, for at most a bit over one sample gap
+    float ex = 0;
+    if (c.ghostGlide && !s.pinned) ex = std::min((float)(now - s.tUs) * 1e-6f, 1.25f * clampf(s.interval, 0.004f, 0.025f));
+    float gx = s.x + s.vx * ex, gy = s.y + s.vy * ex;
+    int ix = (int)floorf(gx), iy = (int)floorf(gy);
+    UINT dpi = 96, dx, dy; HMONITOR hm = MonitorFromPoint({ ix, iy }, MONITOR_DEFAULTTONEAREST);
+    if (SUCCEEDED(GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &dx, &dy))) dpi = dx;
+    float hz = monitorHz(hm);
+    GhostLook L = ghostLookFor(s, c, dpi / 96.f);
+    L.ox = gx - ix; L.oy = gy - iy;
+    int size = ghostCanvasSize(L);
+    POINT src{ 0, 0 }, dst{ ix - size / 2, iy - size / 2 }; SIZE sz{ size, size };
+    bool styleChanged = g_ghostStyleDirty.exchange(false);
+    bool animate = c.ghostAnim && c.ghostStyle == 1; // natural and classic are still images
+    // skip frames that would be pixel-identical (Pencil held still)
+    uint64_t sig = ((uint64_t)(uint32_t)ix << 40) ^ ((uint64_t)(uint32_t)iy << 20) ^ (uint64_t)(L.ox * 8) ^ ((uint64_t)(L.oy * 8) << 4) ^
+                   ((uint64_t)(s.z * 256) << 8) ^ ((uint64_t)((s.alt + 4) * 512) << 28) ^ ((uint64_t)((s.az + 4) * 512) << 44) ^ (s.eraser ? 1ull << 63 : 0) ^
+                   (animate ? now / 8000 * 0x9E3779B97F4A7C15ull : 0);
+    if (sig != lastSig || styleChanged || size != lastSize || !shown) {
+        lastSig = sig;
+        // re-shading may use about a quarter of one core; when the look is expensive (rich style at a
+        // big size) frames in between only move the finished image
+        if (styleChanged || size != lastSize || !shown || now - lastShade >= std::min<uint64_t>(16000, shadeCost * 4)) {
+            ghostShade(ghostCanvas(size), size, L);
+            uint64_t cost = nowUs() - now; shadeCost = shadeCost ? (shadeCost * 3 + cost) / 4 : cost;
+            lastShade = now; lastSize = size; statShades++;
             HDC screen = GetDC(nullptr);
             BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
             UpdateLayeredWindow(w, screen, &dst, &sz, g_gc.mem, &src, 0, &bf, ULW_ALPHA);
             ReleaseDC(nullptr, screen);
         } else {
             UpdateLayeredWindow(w, nullptr, &dst, nullptr, nullptr, nullptr, 0, nullptr, 0); // move only
-            stale = true; // the timer repaints the latest tilt/distance shortly
         }
-        if (!shown) { ShowWindow(w, SW_SHOWNOACTIVATE); shown = true; }
-        // the timer keeps the chevrons moving while the Pencil is still (samples only arrive when it
-        // moves) and repaints frames that were throttled to a plain move
-        if (!timer) { SetTimer(w, 1, 16, nullptr); timer = true; }
-        return 0;
+        statFrames++;
     }
+    if (!shown) { ShowWindow(w, SW_SHOWNOACTIVATE); shown = true; statAt = now; statFrames = statShades = 0; g_ghostSamples = 0; }
+    if (now - statAt > 5000000) { // what the hover pipeline really delivers, for troubleshooting "it feels like 60 Hz"
+        float dt = (now - statAt) * 1e-6f;
+        logf("ghost: %.0f hover samples/s from the iPad, drawn %.0f fps (%.0f shaded, %.2f ms each), monitor %.0f Hz", g_ghostSamples.exchange(0) / dt, statFrames / dt, statShades / dt, shadeCost / 1000.0, hz);
+        statAt = now; statFrames = statShades = 0;
+    }
+    // next tick on a fixed schedule (not "now + interval"), so work and wake-up latency don't lower the rate
+    static uint64_t nextTick = 0;
+    uint64_t period = (uint64_t)(1e6 / hz), t = nowUs();
+    nextTick = (nextTick + period > t && nextTick <= t + period) ? nextTick + period : t + period;
+    LARGE_INTEGER due; due.QuadPart = -(LONGLONG)std::max<uint64_t>(3000, (nextTick - t) * 10);
+    SetWaitableTimer(g_ghostTimer, &due, 0, nullptr, nullptr, FALSE); ticking = true;
+}
+
+static LRESULT CALLBACK ghostProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (m == WM_GHOST) { g_ghostPending = false; ghostFrame(w); return 0; } // show / hide; frames follow from the tick
     if (m == WM_NCHITTEST) return HTTRANSPARENT;
     return DefWindowProcW(w, m, wp, lp);
 }
@@ -853,7 +917,7 @@ struct PenInjector {
             }
             // while drawing the ghost normally hides (the app shows its own brush); optionally it stays,
             // pinned to the exact unsmoothed contact point
-            postGhost((float)pt.x, (float)pt.y, 0, c.ghostContact && c.hoverMode == 0, eraser, s.alt, s.az, (s.flags & F_TILT) != 0);
+            postGhost((float)pt.x, (float)pt.y, 0, c.ghostContact && c.hoverMode == 0, eraser, s.alt, s.az, (s.flags & F_TILT) != 0, true);
         } else {
             if (contact) {
                 inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_UP, POINTER_CHANGE_FIRSTBUTTON_UP, &s, eraserSession, 0);
@@ -1735,6 +1799,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
         wc.lpfnWndProc = ghostProc; wc.lpszClassName = L"PeroGhost"; RegisterClassW(&wc);
         g_ghostWnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                      L"PeroGhost", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
+        g_ghostTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        if (!g_ghostTimer) g_ghostTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr); // before Windows 10 1803
         SetWindowDisplayAffinity(g_ghostWnd, WDA_EXCLUDEFROMCAPTURE); // keep the ghost out of the stream to the iPad (and screenshots)
         // standalone: class "PeroTray" (installer looks for it to stop us); engine: hidden "PeroEngine"
         wc.lpfnWndProc = msgProc; wc.lpszClassName = g_engine ? L"PeroEngine" : L"PeroTray"; RegisterClassW(&wc);
@@ -1756,7 +1822,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmd, int) {
         HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, parentPid);
         if (parent) std::thread([parent, requestQuit] { WaitForSingleObject(parent, INFINITE); requestQuit(); }).detach();
     }
-    if (!g_nogui) { MSG msg; while (GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); } }
+    if (!g_nogui) {
+        // messages + the ghost's refresh-rate tick (a waitable timer is far finer than WM_TIMER's ~16 ms)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        for (bool run = true; run;) {
+            DWORD r = MsgWaitForMultipleObjects(1, &g_ghostTimer, FALSE, INFINITE, QS_ALLINPUT);
+            if (r == WAIT_OBJECT_0) ghostFrame(g_ghostWnd);
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { run = false; break; }
+                TranslateMessage(&msg); DispatchMessageW(&msg);
+            }
+        }
+    }
     else { while (!g_quit) Sleep(50); }
     g_quit = true; net.join(); hub.join();
     if (g_browsing) DnsServiceBrowseCancel(&g_browseCancel);
