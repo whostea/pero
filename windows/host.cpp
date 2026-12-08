@@ -1000,8 +1000,9 @@ struct PenInjector {
             int tx = 0, ty = 0;
             if (s.flags & F_TILT) { float ta = tanf(std::max(0.02f, s.alt)); tx = (int)lroundf(atanf(cosf(s.az) / ta) * 57.29578f); ty = (int)lroundf(atanf(sinf(s.az) / ta) * 57.29578f); }
             char line[200];
-            snprintf(line, sizeof line, "pen %ld %ld %.4f %.4f %.3f %d %d %d %d %d %.4f %.4f", pt.x, pt.y, s.pressure, pressure, s.z,
-                     wantContact ? 1 : 0, wantRange ? 1 : 0, eraser ? 1 : 0, tx, ty, s.x, s.y);
+            snprintf(line, sizeof line, "pen %ld %ld %.4f %.4f %.3f %d %d %d %d %d %.4f %.4f %d", pt.x, pt.y, s.pressure, pressure, s.z,
+                     wantContact ? 1 : 0, wantRange ? 1 : 0, eraser ? 1 : 0, tx, ty, s.x, s.y,
+                     ((s.flags & F_TILT_EST) ? 1 : 0) | ((s.flags & F_FINGER) ? 2 : 0));
             hubBroadcast(line);
         }
     }

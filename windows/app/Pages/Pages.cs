@@ -104,7 +104,7 @@ namespace Pero.Pages
         {
             var p = E.Pen;
             penView.Update(p);
-            stats.Text = $"Pressure  {p.Raw:0.00} → {p.Out:0.00}\nHover     {(p.InRange && !p.Contact ? $"{p.Z * 100:0}%" : "—")}\nTilt      {p.TiltX}°, {p.TiltY}°\nState     {(p.Contact ? "drawing" : p.InRange ? "hovering" : "away")}{(p.Eraser ? " · eraser" : "")}\nScreen    {p.X}, {p.Y}";
+            stats.Text = $"Pressure  {p.Raw:0.00} → {p.Out:0.00}\nHover     {(p.InRange && !p.Contact ? $"{p.Z * 100:0}%" : "—")}\nTilt      {p.TiltX}°, {p.TiltY}°{(p.InRange && p.TiltEstimated ? " · iPadOS estimate" : "")}\nState     {(p.Contact ? "drawing" : p.InRange ? "hovering" : "away")}{(p.Eraser ? " · eraser" : "")}{(p.InRange && p.Hand ? " · hand on glass" : "")}\nScreen    {p.X}, {p.Y}";
             stats.FontFamily = (FontFamily)Application.Current.Resources["MonoFont"];
             if (Environment.TickCount64 - lastSpark > 250) { lastSpark = Environment.TickCount64; if (E.Status.Connected) spark.Push(E.Status.Rtt); }
         }

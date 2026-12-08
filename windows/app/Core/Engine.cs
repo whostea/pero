@@ -35,6 +35,7 @@ namespace Pero.Core
         public double Raw, Out, Z;     // raw pencil pressure, pressure after the curve, hover distance 0..1
         public bool Contact, InRange, Eraser;
         public int TiltX, TiltY;
+        public bool TiltEstimated, Hand; // iPadOS is guessing the tilt; a finger or palm is on the glass
         public double Nx, Ny;          // normalized position on the tablet
         public long Stamp;
     }
@@ -186,6 +187,7 @@ namespace Pero.Core
                         TiltX = int.Parse(p[8], ci), TiltY = int.Parse(p[9], ci),
                         Nx = double.Parse(p[10], ci), Ny = double.Parse(p[11], ci), Stamp = Environment.TickCount64,
                     };
+                    if (p.Length > 12 && int.TryParse(p[12], out int fl)) { st.TiltEstimated = (fl & 1) != 0; st.Hand = (fl & 2) != 0; }
                     lock (penLock) pen = st;
                     break;
                 }

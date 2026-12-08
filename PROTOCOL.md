@@ -106,7 +106,7 @@ Engine → clients:
 |------|---------|
 | `status connected=0/1 path=N rtt=ms eraser=0/1 usbsvc=0/1 usbdev=N usbcable=N blender=N ip=... pen=N retry=N fail=N [video=WxH vfps=N vmbps=N] peer=<name>` | about once a second and on change. `peer` is last and may contain spaces. `usbcable` counts iPads Windows sees on USB even without Apple's service |
 | `devices ip\|name ...` | iPads found over Bonjour |
-| `pen sx sy raw out z contact inrange eraser tiltX tiltY nx ny` | live pen, at most every 4 ms. `sx sy` screen px (virtual desktop), `raw` iPad pressure, `out` pressure after the curve, `nx ny` normalized 0..1 |
+| `pen sx sy raw out z contact inrange eraser tiltX tiltY nx ny src` | live pen, at most every 4 ms. `sx sy` screen px (virtual desktop), `raw` iPad pressure, `out` pressure after the curve, `nx ny` normalized 0..1, `src` bits: 1 tilt is an iPadOS estimate, 2 a hand is on the glass (clients must accept lines without it) |
 | `trigger <name> down\|up` | an iPad trigger fired |
 | `op <operator>` | a `blender:` action fired. The Blender add-on runs it as `bpy.ops.<operator>()` |
 | `log <text>` | engine log line |
