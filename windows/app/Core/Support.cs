@@ -156,6 +156,7 @@ namespace Pero.Core
             var list = new List<(string, string)>();
             var bases = new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }
                 .Select(p => Path.Combine(p, "Blender Foundation")).Concat(new[] {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Blender Foundation"), // per-user install
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Steam", "steamapps", "common", "Blender"),
                     @"C:\Program Files (x86)\Steam\steamapps\common\Blender" });
             foreach (var b in bases.Distinct())

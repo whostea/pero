@@ -18,8 +18,8 @@ that supports a Surface pen.
 * **Express keys** on the iPad screen, Pencil double-tap and Pencil Pro squeeze. Each can be mapped to a shortcut, a mouse button,
   eraser, text, a program or a Blender operator
 * **Screen mapping**: one monitor, all monitors or a custom region you drag out, with the aspect ratio kept
-* **Blender Link**: Blender's brush circle follows the hovering Pencil, the sidebar shows live pressure and tilt, and keys can
-  run Blender operators
+* **Blender Link**: Blender's own brush cursor follows the hovering Pencil, `F` resizes the brush by dragging the Pencil,
+  the sidebar shows live pressure and tilt, and keys can run Blender operators
 * A tray app with a settings UI. The heavy lifting is done by a small native engine (C++, about 400 KB)
 
 | | |
@@ -76,8 +76,9 @@ iPad shows the connection, the path and the round-trip time.
 ### Blender Link
 
 *Blender Link → Install add-on* finds your Blender versions and installs and enables the add-on in each. In Blender, the
-brush circle now follows the hovering Pencil in paint and sculpt modes. Press `N` and open the **Pero** tab to see live
-pressure, tilt and hover. A key with the action `blender:` + an operator id (e.g. `blender:sculpt.dynamic_topology_toggle`)
+brush cursor now follows the hovering Pencil (Blender's own one, even when Pero is in ghost mode). Press `F` or `Shift+F`,
+touch the tablet and drag to change the brush size or strength; lift to confirm. Press `N` and open the **Pero** tab to
+see live pressure, tilt and hover. A key with the action `blender:` + an operator id (e.g. `blender:sculpt.dynamic_topology_toggle`)
 runs that operator.
 
 ## How it works

@@ -99,6 +99,7 @@ Client → engine:
 | `connect <ip>` | connect to this iPad now (Wi-Fi) |
 | `status` | request a `status` line now |
 | `hello blender` | register as a Blender Link client (counted in `status blender=`) |
+| `blender <pid> cursor=<0\|1>` | 1: while the Pencil hovers over a window of process `pid`, the engine hovers as a real pen even in ghost mode and hides the ghost, so the app's own brush cursor follows. Forgotten when the client disconnects |
 
 Engine → clients:
 

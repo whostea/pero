@@ -423,7 +423,8 @@ namespace Pero.Pages
             View = Page("Blender Link", "A Blender add-on that talks to Pero directly.",
                 Card(null, HStack(12, Text("Status", 14, weight: FontWeights.SemiBold), state)),
                 Card("What it does",
-                    Text("• The brush circle in Sculpt / Paint / Grease Pencil follows the Pencil while it hovers — even in Ghost mode, where the mouse cursor doesn't move.\n" +
+                    Text("• Blender's own brush cursor follows the Pencil while it hovers over Blender — even in Ghost mode. One circle, and it lies on the surface.\n" +
+                         "• F / Shift+F: press the key, touch the tablet and drag to resize the brush or change its strength; lift to confirm, Esc cancels.\n" +
                          "• A Pero panel in the 3D view sidebar (N) shows live pressure, tilt and hover.\n" +
                          "• Express keys and gestures can run any Blender operator (action “Blender operator”, e.g. ed.undo, view3d.view_selected, sculpt.symmetrize).\n" +
                          "• Pressure itself comes through Windows Ink as usual: Blender › Preferences › Input › Tablet API = Windows Ink (or Automatic).", 13, "TextDim")),

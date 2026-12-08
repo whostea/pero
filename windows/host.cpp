@@ -691,12 +691,32 @@ static int ghostShot(const std::wstring& dir) {
 static std::mutex g_hubMx;
 static std::vector<SOCKET> g_hubClients;
 static std::set<SOCKET> g_blenderClients; // clients that said "hello blender"
+// Blender Link can ask for Blender's own brush cursor to follow the hovering Pencil ("blender <pid> cursor=1").
+// Over that Blender's windows the pen then hovers for real even in ghost mode and the ghost stays hidden, so
+// there is exactly one circle on screen.
+static std::map<SOCKET, DWORD> g_blenderCursorPids; // guarded by g_hubMx
+static std::atomic<int> g_blenderCursorCount{ 0 };
+static void hubDropBlender(SOCKET c) { // g_hubMx held
+    g_blenderClients.erase(c);
+    if (g_blenderCursorPids.erase(c)) g_blenderCursorCount = (int)g_blenderCursorPids.size();
+}
+static bool overBlenderWithOwnCursor(POINT pt) { // pen thread only
+    if (g_blenderCursorCount.load() == 0) return false;
+    static uint64_t at = 0; static bool res = false;
+    LARGE_INTEGER q; QueryPerformanceCounter(&q); uint64_t now = (uint64_t)q.QuadPart;
+    if (at && now - at < (uint64_t)g_qpf.QuadPart / 50) return res; // look the window up 50 times a second at most
+    at = now; res = false;
+    HWND h = WindowFromPoint(pt); if (h) h = GetAncestor(h, GA_ROOT);
+    DWORD pid = 0; if (h) GetWindowThreadProcessId(h, &pid);
+    if (pid) { std::lock_guard<std::mutex> lk(g_hubMx); for (auto& kv : g_blenderCursorPids) if (kv.second == pid) res = true; }
+    return res;
+}
 static void hubBroadcast(const std::string& line) {
     std::string l = line; l.push_back('\n');
     std::lock_guard<std::mutex> lk(g_hubMx);
     for (size_t i = 0; i < g_hubClients.size();) {
         int k = send(g_hubClients[i], l.data(), (int)l.size(), 0);
-        if (k == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK) { g_blenderClients.erase(g_hubClients[i]); closesocket(g_hubClients[i]); g_hubClients.erase(g_hubClients.begin() + i); }
+        if (k == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK) { hubDropBlender(g_hubClients[i]); closesocket(g_hubClients[i]); g_hubClients.erase(g_hubClients.begin() + i); }
         else i++;
     }
 }
@@ -809,6 +829,7 @@ struct PenInjector {
     OneEuro ctFx, ctFy; float ctX = 0, ctY = 0, ctRawX = 0, ctRawY = 0; uint32_t ctT = 0; bool ctOn = false;
     struct StrokeStats { uint32_t n = 0, jumps = 0, est = 0, finger = 0, jumpsFinger = 0, jumpsEst = 0, flips = 0, logged = 0, t0 = 0; float maxJump = 0, maxFlip = 0; } stroke;
     bool ctEst = false;
+    bool overBlender = false;
 
     // The Pencil's tilt is sensed capacitively near the tip, and a finger close to it (or a screen edge) can
     // throw the reading off for a few samples. A real Pencil cannot rotate that fast, so the tilt vector is
@@ -959,6 +980,10 @@ struct PenInjector {
             if (!contact) pt = { (LONG)lroundf(hx), (LONG)lroundf(hy) }; // the lift itself stays at the raw spot
         } else hovOn = false;
         if (wantRange) { g_lastPenX = pt.x; g_lastPenY = pt.y; g_penInRangeAt = (int)(GetTickCount() / 1000); }
+        // ghost mode, but the Pencil is over a Blender that wants its own brush cursor to follow: hover for real there
+        int hov = c.hoverMode;
+        if (hov == 0 && wantRange && overBlenderWithOwnCursor(pt)) hov = 1;
+        if (wantRange && (hov != c.hoverMode) != overBlender) { overBlender = !overBlender; logf(overBlender ? "hover: real pen while over Blender" : "hover: back to the ghost"); }
 
         // eraser/tip switch only between proximity sessions, as on a real pen
         if (inRange && !contact && eraser != eraserSession) leave();
@@ -972,19 +997,20 @@ struct PenInjector {
             }
             // while drawing the ghost normally hides (the app shows its own brush); optionally it stays,
             // pinned to the exact unsmoothed contact point
-            postGhost((float)pt.x, (float)pt.y, 0, c.ghostContact && c.hoverMode == 0, eraser, s.alt, s.az, (s.flags & F_TILT) != 0, true);
+            postGhost((float)pt.x, (float)pt.y, 0, c.ghostContact && hov == 0, eraser, s.alt, s.az, (s.flags & F_TILT) != 0, true);
         } else {
             if (contact) {
                 inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_UP, POINTER_CHANGE_FIRSTBUTTON_UP, &s, eraserSession, 0);
                 contact = false;
-                if (c.hoverMode != 1) { last = pt; leave(); }
+                if (hov != 1) { last = pt; leave(); }
             }
             if (wantRange) {
-                if (c.hoverMode == 1) {
+                if (hov == 1) {
                     if (!inRange) enterRange(pt, &s, eraser);
                     else inject(pt, POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE, POINTER_CHANGE_NONE, &s, eraserSession, 0);
                     postGhost((float)pt.x, (float)pt.y, s.z, false, eraser);
                 } else {
+                    if (inRange) leave(); // just left real hover (mode switched, or the Pencil moved off Blender)
                     postGhost(hx, hy, hz, true, eraser, halt, haz, (s.flags & F_TILT) != 0);
                 }
             } else {
@@ -1682,7 +1708,7 @@ static void hubThread() {
                 if (k == 0 || WSAGetLastError() != WSAEWOULDBLOCK) {
                     std::lock_guard<std::mutex> lk(g_hubMx);
                     g_hubClients.erase(std::remove(g_hubClients.begin(), g_hubClients.end(), c), g_hubClients.end()); closesocket(c); inbuf.erase(c);
-                    if (g_blenderClients.erase(c)) g_statusDirty = true;
+                    hubDropBlender(c); g_statusDirty = true;
                 }
                 continue;
             }
@@ -1696,6 +1722,15 @@ static void hubThread() {
                 else if (line == "eraser") { g_eraserToggle = !g_eraserToggle; g_statusDirty = true; }
                 else if (line.rfind("connect ", 0) == 0) { std::lock_guard<std::mutex> l(g_cmdMx); g_connectIp = line.substr(8); }
                 else if (line == "status") g_statusDirty = true;
+                else if (line.rfind("blender ", 0) == 0) { // "blender <pid> cursor=<0|1>"
+                    unsigned pid = 0; int on = 0;
+                    if (sscanf_s(line.c_str(), "blender %u cursor=%d", &pid, &on) == 2) {
+                        { std::lock_guard<std::mutex> lk(g_hubMx);
+                          if (on && pid) g_blenderCursorPids[c] = pid; else g_blenderCursorPids.erase(c);
+                          g_blenderCursorCount = (int)g_blenderCursorPids.size(); }
+                        logf("Blender Link: %s (process %u)", on ? "Blender's own brush cursor follows the Pencil" : "Pero draws the hover circle", pid);
+                    }
+                }
                 else if (line == "hello blender") { { std::lock_guard<std::mutex> lk(g_hubMx); g_blenderClients.insert(c); } g_statusDirty = true; logf("Blender Link connected"); }
             }
         }
