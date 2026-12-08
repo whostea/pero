@@ -5,6 +5,10 @@ enum Msg: UInt8 { case hello = 1, helloAck, pen, ping, pong, action, status, con
 
 enum PenFlag {
     static let contact: UInt8 = 1, range: UInt8 = 2, eraser: UInt8 = 4, barrel: UInt8 = 8, tilt: UInt8 = 16, roll: UInt8 = 32
+    /// iPadOS could not measure the tilt and guessed it (Pencil near a screen edge, a finger close to the tip)
+    static let tiltEstimated: UInt8 = 64
+    /// a finger or palm is on the glass right now (diagnostics: does it disturb the Pencil?)
+    static let finger: UInt8 = 128
 }
 
 enum PenAction: UInt8 { case undo = 1, redo = 2, rightClick = 3 }

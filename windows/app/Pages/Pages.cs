@@ -132,7 +132,9 @@ namespace Pero.Pages
                 Card("Feel",
                     Row("Pressure smoothing", "Evens out jitter. Adds a tiny bit of lag at high values.", Slider(0, 0.9, () => S.Num("pressureSmoothing", 0), v => S.SetNum("pressureSmoothing", v))),
                     Row("Line smoothing", "Stabilizes the stroke position. 0 = lowest latency.", Slider(0, 0.9, () => S.Num("positionSmoothing", 0), v => S.SetNum("positionSmoothing", v))),
-                    Row("Tilt", "Send Pencil tilt (used by many brushes).", Toggle(() => S.Bool("tilt", true), b => S.SetBool("tilt", b)))));
+                    Row("Tilt", "Send Pencil tilt (used by many brushes).", Toggle(() => S.Bool("tilt", true), b => S.SetBool("tilt", b))),
+                    Row("Tilt stabilizer", "Ignores impossible tilt jumps (a finger close to the tip can disturb the Pencil's tilt sensing) and smooths tilt lightly. 0 sends tilt exactly as measured.",
+                        Slider(0, 1, () => S.Num("tiltSmoothing", 0.35), v => S.SetNum("tiltSmoothing", v)))));
         }
 
         void Load()

@@ -52,7 +52,10 @@ enum : uint8_t {
     MSG_HELLO = 1, MSG_HELLO_ACK, MSG_PEN, MSG_PING, MSG_PONG, MSG_ACTION, MSG_STATUS, MSG_CONFIG, MSG_BYE,
     MSG_SETTINGS = 10, MSG_TRIGGER = 11, MSG_GESTURE = 12, MSG_TOUCH = 13
 };
-enum : uint8_t { F_CONTACT = 1, F_RANGE = 2, F_ERASER = 4, F_BARREL = 8, F_TILT = 16, F_ROLL = 32 };
+enum : uint8_t { F_CONTACT = 1, F_RANGE = 2, F_ERASER = 4, F_BARREL = 8, F_TILT = 16, F_ROLL = 32,
+                 F_TILT_EST = 64,   // iPadOS guessed the tilt (screen edge, a finger close to the tip)
+                 F_FINGER = 128 };  // a finger or palm is on the glass
+
 static const uint32_t kMagic = 0x4F524550; // "PERO"
 static const uint16_t kVersion = 1;
 static const uint16_t kTcpPort = 47810;
@@ -114,6 +117,7 @@ struct Config {
     float c1x = 0.25f, c1y = 0.25f, c2x = 0.75f, c2y = 0.75f; // pressure curve: cubic bezier (0,0)-(c1)-(c2)-(1,1)
     float pMin = 0, pMax = 1, pThreshold = 0, pSmooth = 0, posSmooth = 0;
     float hoverSmooth = 0.5f;   // 0 off .. 1 very steady; hover only, never strokes
+    float tiltSteady = 0.35f;   // 0 off .. 1; tilt while drawing: glitch guard + light smoothing
     bool tilt = true;
     float ghostSize = 1, ghostOpacity = 1; uint32_t ghostColor = 0xFFFFFF, ghostColor2 = 0xA07BFF, eraserColor = 0xFF7366;
     int ghostStyle = 2; bool ghostTilt = true, ghostAnim = true, ghostContact = false, ghostGlide = true;
@@ -162,7 +166,7 @@ static void loadConfig() {
     c.pThreshold = clampf(f("pressureThreshold", 0), 0, 0.9f);
     c.hoverSmooth = clampf(f("hoverSmoothing", 0.5f), 0, 1);
     c.pSmooth = clampf(f("pressureSmoothing", 0), 0, 0.95f); c.posSmooth = clampf(f("positionSmoothing", 0), 0, 0.95f);
-    c.tilt = b("tilt", true);
+    c.tilt = b("tilt", true); c.tiltSteady = clampf(f("tiltSmoothing", 0.35f), 0, 1);
     c.ghostSize = clampf(f("ghostSize", 1), 0.3f, 4); c.ghostOpacity = clampf(f("ghostOpacity", 1), 0.1f, 1);
     c.ghostColor = hex("ghostColor", 0xFFFFFF); c.ghostColor2 = hex("ghostColor2", 0xA07BFF); c.eraserColor = hex("eraserColor", 0xFF7366);
     c.ghostStyle = std::clamp(i("ghostStyle", 2), 0, 2); c.ghostTilt = b("ghostTilt", true); c.ghostAnim = b("ghostAnim", true); c.ghostContact = b("ghostContact", false); c.ghostGlide = b("ghostGlide", true);
@@ -801,6 +805,41 @@ struct PenInjector {
     uint64_t injected = 0, failures = 0, retried = 0;
     uint64_t lastHub = 0;
     OneEuro hovX, hovY, hovZ, hovTx, hovTy; uint32_t hovT = 0; bool hovOn = false;
+    // tilt while drawing
+    OneEuro ctFx, ctFy; float ctX = 0, ctY = 0, ctRawX = 0, ctRawY = 0; uint32_t ctT = 0; bool ctOn = false;
+    struct StrokeStats { uint32_t n = 0, jumps = 0, est = 0, finger = 0, jumpsFinger = 0, jumpsEst = 0; float maxJump = 0; } stroke;
+
+    // The Pencil's tilt is sensed capacitively near the tip, and a finger close to it (or a screen edge) can
+    // throw the reading off for a few samples. A real Pencil cannot rotate that fast, so the tilt vector is
+    // slew-limited (much tighter while iPadOS says it is only guessing) and lightly smoothed. Position and
+    // pressure are untouched.
+    void steadyTilt(const Config& c, PenSample& s) {
+        float l = cosf(s.alt), tx = l * cosf(s.az), ty = l * sinf(s.az);
+        float dt = (float)(uint32_t)(s.t - ctT) * 1e-6f; ctT = s.t;
+        stroke.n++; if (s.flags & F_TILT_EST) stroke.est++; if (s.flags & F_FINGER) stroke.finger++;
+        if (!ctOn || dt <= 0 || dt > 0.15f) { ctX = ctRawX = tx; ctY = ctRawY = ty; ctFx = ctFy = OneEuro(); ctOn = true; return; }
+        dt = std::max(dt, 1.f / 1000);
+        float jump = sqrtf((tx - ctRawX) * (tx - ctRawX) + (ty - ctRawY) * (ty - ctRawY)); ctRawX = tx; ctRawY = ty;
+        if (jump / dt > 14.f && jump > 0.06f) { // faster than a hand can turn a pen
+            stroke.jumps++; stroke.maxJump = std::max(stroke.maxJump, jump);
+            if (s.flags & F_FINGER) stroke.jumpsFinger++; if (s.flags & F_TILT_EST) stroke.jumpsEst++;
+        }
+        if (c.tiltSteady <= 0.001f) return;
+        float maxStep = ((s.flags & F_TILT_EST) ? 2.5f : 14.f) * dt; // tilt-vector units per second (1 ~ upright to flat)
+        float dx = tx - ctX, dy = ty - ctY, d = sqrtf(dx * dx + dy * dy);
+        if (d > maxStep) { dx *= maxStep / d; dy *= maxStep / d; }
+        ctX += dx; ctY += dy;
+        float minCut = 12.f * powf(0.08f, c.tiltSteady);
+        float fx = ctFx.step(ctX, dt, minCut, 8.f), fy = ctFy.step(ctY, dt, minCut, 8.f);
+        float h = std::min(1.f, sqrtf(fx * fx + fy * fy));
+        s.alt = acosf(h); if (h > 1e-4f) s.az = atan2f(fy, fx);
+    }
+    void endStroke() {
+        if (stroke.n && (stroke.jumps || stroke.est || stroke.finger))
+            logf("stroke: %u samples, tilt jumps %u (max %.0f deg; %u with a finger down, %u while estimated), tilt estimated on %u, finger on glass on %u",
+                 stroke.n, stroke.jumps, asinf(std::min(1.f, stroke.maxJump)) * 57.29578f, stroke.jumpsFinger, stroke.jumpsEst, stroke.est, stroke.finger);
+        stroke = StrokeStats(); ctOn = false;
+    }
 
     // Smooths a hover sample in place: position in screen pixels, hover distance and tilt (as a vector,
     // so the direction never wraps). Stroke samples are never touched.
@@ -893,6 +932,7 @@ struct PenInjector {
         smX = smX * c.posSmooth + s.x * (1 - c.posSmooth); smY = smY * c.posSmooth + s.y * (1 - c.posSmooth);
         if (wantContact && contact) smP = smP * c.pSmooth + s.pressure * (1 - c.pSmooth); else smP = s.pressure;
         POINT pt = mapPoint(smX, smY);
+        if (wantContact && (s.flags & F_TILT)) steadyTilt(c, s); else if (!wantContact && ctOn) endStroke();
         float pressure = wantContact ? mapPressure(smP) : 0;
         bool eraser = (s.flags & F_ERASER) || g_eraserToggle || g_eraserHold;
         // hover only: adaptive smoothing so the ghost (and real pen hover) doesn't tremble
@@ -1753,6 +1793,27 @@ static int selfTest() {
         for (int i = 0; i < 240; i++) o = g.step(i * 10.f, 1.f / 240, cut, 0.02f);                           // 2400 px/s
         logf("hover filter: lag at 2400 px/s = %.1f px (%.1f ms)", 2390 - o, (2390 - o) / 2.4f);
         check(2390 - o < 36, "hover filter lags under 15 ms at speed");
+    }
+    { // tilt stabilizer: a 3-sample glitch (finger near the tip) must not reach the app; a real turn must
+        Config c; PenInjector inj; float worst = 0;
+        auto tiltOf = [](const PenSample& s) { return std::pair<float, float>(cosf(s.alt) * cosf(s.az), cosf(s.alt) * sinf(s.az)); };
+        for (int i = 0; i < 240; i++) {
+            PenSample s{}; s.t = (uint32_t)(i * 4167); s.flags = F_CONTACT | F_RANGE | F_TILT; s.alt = 0.9f; s.az = 0.5f;
+            if (i >= 100 && i < 103) { s.alt = 0.4f; s.az = 2.6f; }                 // glitch: ~70 degrees off for 12 ms
+            inj.steadyTilt(c, s);
+            auto [x, y] = tiltOf(s); float gx = cosf(0.9f) * cosf(0.5f), gy = cosf(0.9f) * sinf(0.5f);
+            worst = std::max(worst, sqrtf((x - gx) * (x - gx) + (y - gy) * (y - gy)));
+        }
+        logf("tilt stabilizer: 70 deg glitch for 3 samples -> %.1f deg reaches the app (%u jumps counted)", asinf(std::min(1.f, worst)) * 57.29578f, inj.stroke.jumps);
+        check(worst < 0.12f && inj.stroke.jumps >= 1, "tilt stabilizer hides a short glitch");
+        PenInjector inj2; PenSample s{};
+        for (int i = 0; i < 120; i++) { // real turn: upright to 60 degrees over 0.25 s, then hold
+            s = PenSample{}; s.t = (uint32_t)(i * 4167); s.flags = F_CONTACT | F_RANGE | F_TILT; s.az = 1.f;
+            s.alt = 1.5708f - 1.047f * std::min(1.f, i / 60.f); float want = s.alt;
+            inj2.steadyTilt(c, s);
+            if (i == 119) { logf("tilt stabilizer: after a real 60 deg turn the error is %.1f deg", fabsf(s.alt - want) * 57.29578f); check(fabsf(s.alt - want) < 0.03f, "tilt stabilizer follows a real turn"); }
+        }
+        check(inj2.stroke.jumps == 0, "a real turn is not counted as a glitch");
     }
     logf("selftest: %d failure(s)", fails);
     return fails;

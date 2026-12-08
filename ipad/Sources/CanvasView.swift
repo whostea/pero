@@ -74,6 +74,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
 
     private var gestureRecognizersForFingers: [UIGestureRecognizer] = []
     private var fingerIds: [ObjectIdentifier: UInt8] = [:]
+    private var fingersOnGlass = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -198,6 +199,10 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         s.altitude = Float(t.altitudeAngle)
         s.azimuth = Float(t.azimuthAngle(in: self))
         s.flags = (contact ? PenFlag.contact | PenFlag.range : PenFlag.range) | PenFlag.tilt | stateFlags
+        // tell the PC when the tilt is a guess, and when a hand is on the glass: it trusts such samples less
+        let est = t.estimatedProperties
+        if est.contains(.azimuth) || est.contains(.altitude) { s.flags |= PenFlag.tiltEstimated }
+        if fingersOnGlass > 0 { s.flags |= PenFlag.finger }
         if #available(iOS 17.5, *), t.rollAngle != 0 { s.roll = Float(t.rollAngle); s.flags |= PenFlag.roll }
         if !s.x.isFinite || !s.y.isFinite { s.x = 0; s.y = 0 }
         if !s.pressure.isFinite { s.pressure = 0 }
@@ -275,6 +280,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
             s.altitude = Float(g.altitudeAngle)
             s.azimuth = Float(g.azimuthAngle(in: self))
             s.flags = PenFlag.range | PenFlag.tilt | stateFlags
+            if fingersOnGlass > 0 { s.flags |= PenFlag.finger }
             if #available(iOS 17.5, *), g.rollAngle != 0 { s.roll = Float(g.rollAngle); s.flags |= PenFlag.roll }
             if !s.altitude.isFinite || !s.azimuth.isFinite { s.altitude = .pi / 2; s.azimuth = 0; s.flags &= ~PenFlag.tilt }
             onSamples?([s])
@@ -341,6 +347,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     // MARK: fingers — raw contacts (touchscreen / trackpad modes)
 
     private func fingers(_ event: UIEvent?) {
+        fingersOnGlass = event?.allTouches?.filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled && !($0.view is ExpressButton) }.count ?? 0
         guard settings.fingerMode >= 2, let all = event?.allTouches else { return }
         var cs: [FingerContact] = []
         for t in all where t.type == .direct && !(t.view is ExpressButton) {
