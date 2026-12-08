@@ -37,7 +37,7 @@ UDP datagram: `u32 session` followed by one or more frames.
 ### Pen samples
 
 Sample: `u32 seq, u32 tUs, f32 x, f32 y, f32 pressure(0..1), f32 altitude(rad), f32 azimuth(rad, view coords, y down), f32 z(hover 0..1), f32 roll(rad), u8 flags`.
-x/y are normalized to the active area (0..1). Flags: 1 contact, 2 in range (hover), 4 eraser, 8 barrel, 16 has tilt, 32 has roll, 64 tilt is an iPadOS estimate (not measured), 128 a finger or palm is on the glass.
+x/y are normalized to the active area (0..1). Flags: 1 contact, 2 in range (hover), 4 eraser, 8 barrel, 16 has tilt, 32 has roll, 64 tilt is an iPadOS estimate that will not be corrected (diagnostic only), 128 a finger or palm is on the glass.
 
 `seq` grows monotonically across the iPad app lifetime. The PC applies only samples with seq > last applied.
 On UDP every datagram carries the last up-to-8 samples (redundancy), and the iPad repeats it at 30 Hz

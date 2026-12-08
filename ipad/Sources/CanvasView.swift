@@ -200,8 +200,10 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         s.azimuth = Float(t.azimuthAngle(in: self))
         s.flags = (contact ? PenFlag.contact | PenFlag.range : PenFlag.range) | PenFlag.tilt | stateFlags
         // tell the PC when the tilt is a guess, and when a hand is on the glass: it trusts such samples less
-        let est = t.estimatedProperties
-        if est.contains(.azimuth) || est.contains(.altitude) { s.flags |= PenFlag.tiltEstimated }
+        // "estimated and no update coming" = iPadOS really could not measure it. Estimated with an update
+        // pending is the normal case on some Pencils (tilt arrives a moment after position) and is not flagged.
+        let stuck = t.estimatedProperties.subtracting(t.estimatedPropertiesExpectingUpdates)
+        if stuck.contains(.azimuth) || stuck.contains(.altitude) { s.flags |= PenFlag.tiltEstimated }
         if fingersOnGlass > 0 { s.flags |= PenFlag.finger }
         if #available(iOS 17.5, *), t.rollAngle != 0 { s.roll = Float(t.rollAngle); s.flags |= PenFlag.roll }
         if !s.x.isFinite || !s.y.isFinite { s.x = 0; s.y = 0 }

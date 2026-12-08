@@ -53,7 +53,7 @@ enum : uint8_t {
     MSG_SETTINGS = 10, MSG_TRIGGER = 11, MSG_GESTURE = 12, MSG_TOUCH = 13
 };
 enum : uint8_t { F_CONTACT = 1, F_RANGE = 2, F_ERASER = 4, F_BARREL = 8, F_TILT = 16, F_ROLL = 32,
-                 F_TILT_EST = 64,   // iPadOS guessed the tilt (screen edge, a finger close to the tip)
+                 F_TILT_EST = 64,   // iPadOS guessed the tilt and will not correct it (screen edge, signal blocked)
                  F_FINGER = 128 };  // a finger or palm is on the glass
 
 static const uint32_t kMagic = 0x4F524550; // "PERO"
@@ -807,25 +807,39 @@ struct PenInjector {
     OneEuro hovX, hovY, hovZ, hovTx, hovTy; uint32_t hovT = 0; bool hovOn = false;
     // tilt while drawing
     OneEuro ctFx, ctFy; float ctX = 0, ctY = 0, ctRawX = 0, ctRawY = 0; uint32_t ctT = 0; bool ctOn = false;
-    struct StrokeStats { uint32_t n = 0, jumps = 0, est = 0, finger = 0, jumpsFinger = 0, jumpsEst = 0; float maxJump = 0; } stroke;
+    struct StrokeStats { uint32_t n = 0, jumps = 0, est = 0, finger = 0, jumpsFinger = 0, jumpsEst = 0, flips = 0, logged = 0, t0 = 0; float maxJump = 0, maxFlip = 0; } stroke;
+    bool ctEst = false;
 
     // The Pencil's tilt is sensed capacitively near the tip, and a finger close to it (or a screen edge) can
     // throw the reading off for a few samples. A real Pencil cannot rotate that fast, so the tilt vector is
-    // slew-limited (much tighter while iPadOS says it is only guessing) and lightly smoothed. Position and
-    // pressure are untouched.
+    // slew-limited and lightly smoothed. Position and pressure are untouched.
     void steadyTilt(const Config& c, PenSample& s) {
         float l = cosf(s.alt), tx = l * cosf(s.az), ty = l * sinf(s.az);
         float dt = (float)(uint32_t)(s.t - ctT) * 1e-6f; ctT = s.t;
         stroke.n++; if (s.flags & F_TILT_EST) stroke.est++; if (s.flags & F_FINGER) stroke.finger++;
-        if (!ctOn || dt <= 0 || dt > 0.15f) { ctX = ctRawX = tx; ctY = ctRawY = ty; ctFx = ctFy = OneEuro(); ctOn = true; return; }
+        const bool est = (s.flags & F_TILT_EST) != 0;
+        if (!ctOn || dt <= 0 || dt > 0.15f) { ctX = ctRawX = tx; ctY = ctRawY = ty; ctFx = ctFy = OneEuro(); ctOn = true; ctEst = est; stroke.t0 = s.t; return; }
         dt = std::max(dt, 1.f / 1000);
-        float jump = sqrtf((tx - ctRawX) * (tx - ctRawX) + (ty - ctRawY) * (ty - ctRawY)); ctRawX = tx; ctRawY = ty;
-        if (jump / dt > 14.f && jump > 0.06f) { // faster than a hand can turn a pen
+        float jump = sqrtf((tx - ctRawX) * (tx - ctRawX) + (ty - ctRawY) * (ty - ctRawY));
+        const bool fast = jump / dt > 14.f && jump > 0.06f; // faster than a hand can turn a pen
+        const bool flip = est != ctEst;                      // iPadOS switched between measuring and guessing
+        if (fast) {
             stroke.jumps++; stroke.maxJump = std::max(stroke.maxJump, jump);
-            if (s.flags & F_FINGER) stroke.jumpsFinger++; if (s.flags & F_TILT_EST) stroke.jumpsEst++;
+            if (s.flags & F_FINGER) stroke.jumpsFinger++; if (est) stroke.jumpsEst++;
         }
+        if (flip) { stroke.flips++; stroke.maxFlip = std::max(stroke.maxFlip, jump); }
+        if ((fast || (flip && jump > 0.02f)) && stroke.logged < 8) { // the first few go to the log in full
+            stroke.logged++;
+            float pl = std::min(1.f, sqrtf(ctRawX * ctRawX + ctRawY * ctRawY));
+            logf("  tilt %s at %.2f s: altitude %.0f -> %.0f deg, azimuth %.0f -> %.0f deg, estimated %d -> %d, finger %d",
+                 fast ? "jump" : "step", (uint32_t)(s.t - stroke.t0) * 1e-6f, acosf(pl) * 57.29578f, s.alt * 57.29578f,
+                 atan2f(ctRawY, ctRawX) * 57.29578f, s.az * 57.29578f, (int)ctEst, (int)est, (s.flags & F_FINGER) ? 1 : 0);
+        }
+        ctRawX = tx; ctRawY = ty; ctEst = est;
         if (c.tiltSteady <= 0.001f) return;
-        float maxStep = ((s.flags & F_TILT_EST) ? 2.5f : 14.f) * dt; // tilt-vector units per second (1 ~ upright to flat)
+        // tilt-vector units per second (1 ~ upright to flat). The "estimated" flag is not used to tighten this:
+        // some Pencil / iPad pairs report every tilt sample as estimated, so it only goes into the stroke log.
+        float maxStep = 14.f * dt;
         float dx = tx - ctX, dy = ty - ctY, d = sqrtf(dx * dx + dy * dy);
         if (d > maxStep) { dx *= maxStep / d; dy *= maxStep / d; }
         ctX += dx; ctY += dy;
@@ -836,8 +850,9 @@ struct PenInjector {
     }
     void endStroke() {
         if (stroke.n && (stroke.jumps || stroke.est || stroke.finger))
-            logf("stroke: %u samples, tilt jumps %u (max %.0f deg; %u with a finger down, %u while estimated), tilt estimated on %u, finger on glass on %u",
-                 stroke.n, stroke.jumps, asinf(std::min(1.f, stroke.maxJump)) * 57.29578f, stroke.jumpsFinger, stroke.jumpsEst, stroke.est, stroke.finger);
+            logf("stroke: %u samples, tilt jumps %u (max %.0f deg; %u with a finger down, %u while estimated), tilt estimated on %u (switched %u times, max step %.0f deg), finger on glass on %u",
+                 stroke.n, stroke.jumps, asinf(std::min(1.f, stroke.maxJump)) * 57.29578f, stroke.jumpsFinger, stroke.jumpsEst, stroke.est,
+                 stroke.flips, asinf(std::min(1.f, stroke.maxFlip)) * 57.29578f, stroke.finger);
         stroke = StrokeStats(); ctOn = false;
     }
 
