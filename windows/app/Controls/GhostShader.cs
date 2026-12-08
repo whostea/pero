@@ -36,6 +36,17 @@ namespace Pero.Controls
             t = l2 > 0 ? Sat(((px - ax) * dx + (py - ay) * dy) / l2) : 0;
             float ex = px - ax - dx * t, ey = py - ay - dy * t; return MathF.Sqrt(ex * ex + ey * ey);
         }
+        // two circles (r1 at the origin, r2 at distance h along +u) joined by their tangents: disc -> rounded arrow
+        static float UnevenCapsule(float u, float v, float r1, float r2, float h)
+        {
+            v = MathF.Abs(v);
+            if (h < 1e-3f) return MathF.Sqrt(u * u + v * v) - Math.Max(r1, r2);
+            float b = (r1 - r2) / h, a = MathF.Sqrt(Math.Max(0f, 1 - b * b));
+            float k = a * u - b * v;
+            if (k < 0) return MathF.Sqrt(u * u + v * v) - r1;
+            if (k > a * h) return MathF.Sqrt((u - h) * (u - h) + v * v) - r2;
+            return a * v + b * u - r1;
+        }
         struct Px
         {
             public float R, G, B, A;
@@ -67,49 +78,56 @@ namespace Pero.Controls
                 return;
             }
 
-            if (L.Style == 2) // natural (default): iPadOS-like translucent disc + the Pencil's soft shadow
+            if (L.Style == 2) // natural (default): one glass shape that morphs from a disc into a rounded arrow as the Pencil leans
             {
                 float Rd = (5.5f + 3.5f * zc) * s, fadeIn = 0.5f + 0.5f * near;
                 float ndx = MathF.Cos((float)L.Az), ndy = MathF.Sin((float)L.Az);
                 float nlean = L.Tilt && L.ShowTilt ? Sat(MathF.Cos((float)L.Alt) / MathF.Cos(0.30f)) : 0;
-                float Ls = 36 * s * nlean, lift = 1 + 1.6f * zc;
+                float e = Sat((nlean - 0.04f) / 0.96f);
+                float r1 = Rd + (1.35f * s - Rd) * Smooth(0, 0.55f, e), r2 = Rd * (1 - 0.10f * e);
+                float h = Math.Max(24 * s * e, (r2 - r1) * 1.05f);
                 Rgb tint = Mix(white, Of(L.ColA), 0.45f), erz = Mix(white, Of(L.EraserCol), 0.6f);
-                float rw = Math.Max(1.2f, 0.9f * s), rdot = Math.Max(1.1f, 0.75f * s);
-                float maxRn = Math.Max(Rd + 8 * s, Ls + 10 * s);
+                float sigSh = 2.4f * s * (1 + 0.8f * zc), rw = Math.Max(1.3f, 0.95f * s);
+                float dotA = 1 - Smooth(0.04f, 0.22f, e), rdot = Math.Max(1.1f, 0.75f * s);
+                const float lx = -0.45f, ly = -0.89f;
+                float maxRn = h + r2 + 4 * sigSh;
                 for (int j = 0; j < size; j++)
                 {
                     float y = j + 0.5f - c;
                     for (int i = 0; i < size; i++)
                     {
-                        float x = i + 0.5f - c, d = MathF.Sqrt(x * x + y * y);
-                        if (d > maxRn) { px[j * size + i] = 0; continue; }
+                        float x = i + 0.5f - c, d0 = MathF.Sqrt(x * x + y * y);
+                        if (d0 > maxRn) { px[j * size + i] = 0; continue; }
+                        float u = x * ndx + y * ndy, v = -x * ndy + y * ndx;
+                        float d = UnevenCapsule(u, v, r1, r2, h);
                         var o = new Px();
-                        if (Ls > 1.5f * s)
-                        {
-                            float dist = Seg(x, y, 0, 0, ndx * Ls, ndy * Ls, out float t);
-                            float w = (0.9f + 2.4f * t) * s, blur = (1.0f + 2.8f * t) * s * lift;
-                            o.Over(black, 0.20f * (1 - 0.65f * t) / lift * (1 - Smooth(-blur, blur, dist - w)) * fadeIn);
-                            float core = 1 - Smooth(-0.8f * s * lift, 0.8f * s * lift, dist - 0.35f * w);
-                            o.Over(white, 0.10f * (1 - t) * core / lift * fadeIn);
-                        }
-                        float dy = y - 0.8f * s, dd = MathF.Sqrt(x * x + dy * dy);
-                        float ds = L.Eraser ? MathF.Abs(dd - Rd) - rw : dd - Rd;
-                        float dsp = Math.Max(0f, ds);
-                        o.Over(black, 0.16f * MathF.Exp(-dsp * dsp / (2.2f * s * 2.2f * s)) * fadeIn);
+                        float ys = y - 0.9f * s;
+                        float dsh = UnevenCapsule(x * ndx + ys * ndy, -x * ndy + ys * ndx, r1, r2, h);
+                        if (L.Eraser) dsh = MathF.Abs(dsh + rw * 0.5f) - rw * 0.5f;
+                        dsh = Math.Max(0f, dsh);
+                        o.Over(black, 0.20f * MathF.Exp(-dsh * dsh / (sigSh * sigSh)) * fadeIn);
                         if (!L.Eraser)
                         {
-                            o.Over(tint, 0.42f * Sat(Rd - d + 0.5f) * fadeIn);
-                            o.Over(black, 0.30f * Sat(1 - MathF.Abs(d - Rd - 0.5f)) * fadeIn);
-                            o.Over(white, 0.55f * Sat(1 - MathF.Abs(d - Rd + 0.6f)) * fadeIn);
+                            float cov = Sat(0.5f - d), t = Sat(u / (h + r2));
+                            o.Over(Mix(tint, white, 0.45f * t), (0.56f - 0.30f * t * e) * cov * fadeIn);
+                            o.Over(white, 0.10f * Smooth(-3.2f * s, 0, d) * cov * fadeIn);
+                            float uc = Math.Min(Math.Max(u, 0f), h), nu = u - uc, nl = Math.Max(1e-3f, MathF.Sqrt(nu * nu + v * v));
+                            float nx = (nu * ndx - v * ndy) / nl, ny = (nu * ndy + v * ndx) / nl;
+                            float spec = 0.35f + 0.65f * Sat(0.5f + 0.5f * (nx * lx + ny * ly));
+                            o.Over(black, 0.30f * Sat(1 - MathF.Abs(d - 0.5f)) * fadeIn);
+                            o.Over(white, 0.80f * spec * Sat(1 - MathF.Abs(d + 0.7f)) * fadeIn);
                         }
                         else
                         {
-                            o.Over(black, 0.35f * Sat(1 - MathF.Abs(d - Rd - rw * 0.5f - 0.8f)) * fadeIn);
-                            o.Over(erz, 0.95f * Sat(rw * 0.5f - MathF.Abs(d - Rd) + 0.5f) * fadeIn);
-                            o.Over(black, 0.35f * Sat(1 - MathF.Abs(d - Rd + rw * 0.5f + 0.8f)) * fadeIn);
+                            o.Over(black, 0.32f * Sat(1 - MathF.Abs(d - 0.6f)) * fadeIn);
+                            o.Over(erz, 0.95f * Sat(0.5f - d) * Sat(0.5f + d + rw) * fadeIn);
+                            o.Over(black, 0.32f * Sat(1 - MathF.Abs(d + rw + 0.6f)) * fadeIn);
                         }
-                        o.Over(white, 0.9f * Sat(rdot + 1.0f - d + 0.5f) * fadeIn);
-                        o.Over(new Rgb(0.11f, 0.11f, 0.12f), Sat(rdot - d + 0.5f));
+                        if (dotA > 0)
+                        {
+                            o.Over(white, 0.9f * Sat(rdot + 1.5f - d0) * dotA * fadeIn);
+                            o.Over(new Rgb(0.11f, 0.11f, 0.12f), Sat(rdot - d0 + 0.5f) * dotA);
+                        }
                         px[j * size + i] = Pack(o, op);
                     }
                 }

@@ -170,10 +170,10 @@ namespace Pero.Pages
             var look = new Grid();
             look.ColumnDefinitions.Add(new ColumnDefinition()); look.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var rows = new StackPanel();
-            rows.Children.Add(Row("Style", "Natural: a quiet disc and the Pencil's soft shadow, like iPadOS. Rich: glow, tilt beam and arrows. Classic: a plain ring.",
+            rows.Children.Add(Row("Style", "Natural: a glass disc that stretches into a rounded arrow as the Pencil leans, like iPadOS. Rich: glow, tilt beam and arrows. Classic: a plain ring.",
                 Segmented(new[] { "Natural", "Rich", "Classic" }, () => S.Int("ghostStyle", 2) switch { 2 => 0, 1 => 1, _ => 2 },
                           i => { S.SetInt("ghostStyle", i switch { 0 => 2, 1 => 1, _ => 0 }); SyncPreview(); })));
-            rows.Children.Add(Row("Show tilt", "The Pencil's shadow points where it leans — the longer, the flatter you hold it.",
+            rows.Children.Add(Row("Show tilt", "The ghost stretches towards where the Pencil leans — the longer, the flatter you hold it.",
                 Toggle(() => S.Bool("ghostTilt", true), b => { S.SetBool("ghostTilt", b); SyncPreview(); })));
             rows.Children.Add(Row("Animate", "Rich style only: arrows flow towards the tip and the colours slowly turn.",
                 Toggle(() => S.Bool("ghostAnim", true), b => { S.SetBool("ghostAnim", b); SyncPreview(); })));

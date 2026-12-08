@@ -297,6 +297,16 @@ static inline float gSeg(float px, float py, float ax, float ay, float bx, float
     if (tOut) *tOut = t;
     float ex = px - ax - dx * t, ey = py - ay - dy * t; return sqrtf(ex * ex + ey * ey);
 }
+// Two circles (r1 at the origin, r2 at distance h along +u) joined by their tangents: disc -> rounded arrow.
+static inline float gUnevenCapsule(float u, float v, float r1, float r2, float h) {
+    v = fabsf(v);
+    if (h < 1e-3f) return sqrtf(u * u + v * v) - std::max(r1, r2);
+    float b = (r1 - r2) / h, a = sqrtf(std::max(0.f, 1 - b * b));
+    float k = a * u - b * v;
+    if (k < 0) return sqrtf(u * u + v * v) - r1;
+    if (k > a * h) return sqrtf((u - h) * (u - h) + v * v) - r2;
+    return a * v + b * u - r1;
+}
 struct GPx { float r = 0, g = 0, b = 0, a = 0; inline void over(GRgb c, float al) { if (al <= 0) return; if (al > 1) al = 1; float k = 1 - al; r = c.r * al + r * k; g = c.g * al + g * k; b = c.b * al + b * k; a = al + a * k; } };
 
 static int ghostCanvasSize(const GhostLook& L) {
@@ -325,55 +335,64 @@ static void ghostShadeRows(uint32_t* px, int size, const GhostLook& L, int j0, i
         return;
     }
 
-    if (L.style == 2) { // natural (default): iPadOS-like translucent disc + the Pencil's soft shadow
-        const float px1 = 1.f;                                   // hairlines stay one device pixel wide
+    if (L.style == 2) { // natural (default): one glass shape that morphs with the Pencil
+        // Upright Pencil = a disc, like the iPadOS pointer. As it leans, the disc stretches into a rounded
+        // arrow: a fine point exactly at the hotspot, the body trailing off towards the Pencil's cap like
+        // its shadow. Translucent fill, hairline rim, a light edge on top, soft drop shadow.
         const float Rd = (5.5f + 3.5f * zc) * s;                 // disc shrinks a little as the Pencil comes closer
         const float fadeIn = 0.5f + 0.5f * near_;                // and gets more solid
         const float dirx = cosf(L.az), diry = sinf(L.az);
         float lean = L.tilt && L.showTilt ? gSat(cosf(L.alt) / cosf(0.30f)) : 0;
-        const float Ls = 36 * s * lean;                          // shadow length: how far the Pencil leans
-        const float lift = 1 + 1.6f * zc;                        // higher above the glass = softer shadow
+        const float e = gSat((lean - 0.04f) / 0.96f);
+        const float r1 = Rd + (1.35f * s - Rd) * gSmooth(0, 0.55f, e); // the tip sharpens quickly
+        const float r2 = Rd * (1 - 0.10f * e);                   // the tail stays round
+        const float h = std::max(24 * s * e, (r2 - r1) * 1.05f); // length = how far the Pencil leans
         GRgb tint = gMix(white, gRgb(L.colA), 0.45f);
         GRgb erz = gMix(white, gRgb(L.eraserCol), 0.6f);
-        const float maxR = std::max(Rd + 8 * s, Ls + 10 * s);
+        const float sigS = 2.4f * s * (1 + 0.8f * zc), rw = std::max(1.3f, 0.95f * s);
+        const float dotA = 1 - gSmooth(0.04f, 0.22f, e);           // the centre dot hands over to the arrow's point
+        const float rdot = std::max(1.1f, 0.75f * s);
+        const float lx = -0.45f, ly = -0.89f;                    // light from the upper left, as in iPadOS
+        const float maxR = h + r2 + 4 * sigS;
         for (int j = j0; j < j1; j++) {
             uint32_t* row = px + j * size;
             float y = j + 0.5f - c;
             for (int i = 0; i < size; i++) {
-                float x = i + 0.5f - c, d = sqrtf(x * x + y * y);
-                if (d > maxR) { row[i] = 0; continue; }
+                float x = i + 0.5f - c, d0 = sqrtf(x * x + y * y);
+                if (d0 > maxR) { row[i] = 0; continue; }
+                float u = x * dirx + y * diry, v = -x * diry + y * dirx;
+                float d = gUnevenCapsule(u, v, r1, r2, h);
                 GPx o;
-                // 1 Pencil shadow: starts under the tip, widens and blurs towards the cap, like a real one
-                if (Ls > 1.5f * s) {
-                    float t; float dist = gSeg(x, y, 0, 0, dirx * Ls, diry * Ls, &t);
-                    float w = (0.9f + 2.4f * t) * s;                         // half-width
-                    float blur = (1.0f + 2.8f * t) * s * lift;
-                    float a = 0.20f * (1 - 0.65f * t) / lift * (1 - gSmooth(-blur, blur, dist - w));
-                    o.over(black, a * fadeIn);
-                    // faint light core: invisible on paper, keeps the lean readable on dark canvases
-                    float core = (1 - gSmooth(-0.8f * s * lift, 0.8f * s * lift, dist - 0.35f * w));
-                    o.over(white, 0.10f * (1 - t) * core / lift * fadeIn);
-                }
-                // 2 soft drop shadow of the disc (slightly down, like UI elements on iPad)
-                float dy = y - 0.8f * s, dd = sqrtf(x * x + dy * dy);
-                float ds = L.eraser ? fabsf(dd - Rd) - std::max(1.2f, 0.9f * s) : dd - Rd; // a ring casts a ring
-                o.over(black, 0.16f * expf(-std::max(0.f, ds) * std::max(0.f, ds) / (2.2f * s * 2.2f * s)) * fadeIn);
+                // 1 soft drop shadow, slightly below the shape
+                float ys = y - 0.9f * s, us = x * dirx + ys * diry, vs = -x * diry + ys * dirx;
+                float dsh = gUnevenCapsule(us, vs, r1, r2, h);
+                if (L.eraser) dsh = fabsf(dsh + rw * 0.5f) - rw * 0.5f;   // a ring casts a ring
+                dsh = std::max(0.f, dsh);
+                o.over(black, 0.20f * expf(-dsh * dsh / (sigS * sigS)) * fadeIn);
                 if (!L.eraser) {
-                    // 3 translucent disc + hairline rim (dark outside, light inside) so it reads on any canvas
-                    o.over(tint, 0.42f * gSat(Rd - d + 0.5f) * fadeIn);
-                    o.over(black, 0.30f * gSat(1 - fabsf(d - Rd - 0.5f * px1) / px1) * fadeIn);
-                    o.over(white, 0.55f * gSat(1 - fabsf(d - Rd + 0.6f * px1) / px1) * fadeIn);
+                    float cov = gSat(0.5f - d);
+                    float t = gSat(u / (h + r2));                         // 0 at the point .. 1 at the tail
+                    // 2 glass fill: denser at the point, fading out along the tail like a shadow
+                    o.over(gMix(tint, white, 0.45f * t), (0.56f - 0.30f * t * e) * cov * fadeIn);
+                    // 3 thickness: a faint brightening just inside the edge
+                    o.over(white, 0.10f * gSmooth(-3.2f * s, 0, d) * cov * fadeIn);
+                    // 4 hairline rim: dark outside so it reads on paper, light inside with a highlight on top
+                    float uc = std::min(std::max(u, 0.f), h), nu = u - uc, nl = std::max(1e-3f, sqrtf(nu * nu + v * v));
+                    float nx = (nu * dirx - v * diry) / nl, ny = (nu * diry + v * dirx) / nl;
+                    float spec = 0.35f + 0.65f * gSat(0.5f + 0.5f * (nx * lx + ny * ly));
+                    o.over(black, 0.30f * gSat(1 - fabsf(d - 0.5f)) * fadeIn);
+                    o.over(white, 0.80f * spec * gSat(1 - fabsf(d + 0.7f)) * fadeIn);
                 } else {
-                    // eraser: hollow ring, the way iPadOS previews an eraser
-                    float rw = std::max(1.2f, 0.9f * s);
-                    o.over(black, 0.35f * gSat(1 - fabsf(d - Rd - rw * 0.5f - 0.8f) / px1) * fadeIn);
-                    o.over(erz, 0.95f * gSat(rw * 0.5f - fabsf(d - Rd) + 0.5f) * fadeIn);
-                    o.over(black, 0.35f * gSat(1 - fabsf(d - Rd + rw * 0.5f + 0.8f) / px1) * fadeIn);
+                    // eraser: the same shape, hollow, the way iPadOS previews an eraser
+                    o.over(black, 0.32f * gSat(1 - fabsf(d - 0.6f)) * fadeIn);
+                    o.over(erz, 0.95f * gSat(0.5f - d) * gSat(0.5f + d + rw) * fadeIn);
+                    o.over(black, 0.32f * gSat(1 - fabsf(d + rw + 0.6f)) * fadeIn);
                 }
-                // 4 hotspot: a tiny dark point with a white rim, only as big as precision needs
-                float rdot = std::max(1.1f, 0.75f * s);
-                o.over(white, 0.9f * gSat(rdot + 1.0f - d + 0.5f) * fadeIn);
-                o.over(GRgb{ 0.11f, 0.11f, 0.12f }, gSat(rdot - d + 0.5f));
+                // 5 hotspot dot while the shape is still round
+                if (dotA > 0) {
+                    o.over(white, 0.9f * gSat(rdot + 1.5f - d0) * dotA * fadeIn);
+                    o.over(GRgb{ 0.11f, 0.11f, 0.12f }, gSat(rdot - d0 + 0.5f) * dotA);
+                }
                 float op = L.opacity;
                 row[i] = ((uint32_t)(gSat(o.a * op) * 255) << 24) | ((uint32_t)(gSat(o.r * op) * 255) << 16) |
                          ((uint32_t)(gSat(o.g * op) * 255) << 8) | (uint32_t)(gSat(o.b * op) * 255);
@@ -573,8 +592,10 @@ static int ghostShot(const std::wstring& dir) {
         { "eraser_mid", 1, 0.45f, 0.8f, 0.9f, true, true, 0.8f },
         { "no_tilt_data", 1, 0.6f, 1.57f, 0.f, false, false, 1.0f },
         { "classic", 0, 0.5f, 1.57f, 0.f, false, false, 0.f },
-        { "nat_far_vertical", 2, 0.95f, 1.55f, 0.f, true, false, 0 }, { "nat_mid_lean", 2, 0.5f, 0.8f, 0.5f, true, false, 0 },
-        { "nat_near_flat", 2, 0.05f, 0.4f, 2.3f, true, false, 0 }, { "nat_eraser", 2, 0.4f, 0.9f, -1.2f, true, true, 0 },
+        { "nat_a_vertical", 2, 0.9f, 1.55f, 0.f, true, false, 0 }, { "nat_b_slight", 2, 0.6f, 1.25f, 0.6f, true, false, 0 },
+        { "nat_c_writing", 2, 0.4f, 0.95f, 0.6f, true, false, 0 }, { "nat_d_lean", 2, 0.25f, 0.7f, 2.3f, true, false, 0 },
+        { "nat_e_flat", 2, 0.05f, 0.35f, -2.0f, true, false, 0 }, { "nat_f_eraser", 2, 0.4f, 0.8f, -0.9f, true, true, 0 },
+        { "nat_g_eraser_up", 2, 0.6f, 1.55f, 0.f, true, true, 0 },
     };
     Config c = cfg();
     for (auto& k : cases) {
